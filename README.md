@@ -84,7 +84,7 @@ changes apply live to every filtered tab:
 | **Speech only** (default) | 100% music removal + Extra cleanup (GTCRN second pass) + Click guard. Strongest cut. |
 | **Balanced** | 85% removal, cleanup off. Pulls music back but keeps a little room. Click guard stays as you set it. |
 | **Light touch** | 65% removal, cleanup off. Music is quieter but still present. Click guard stays as you set it. |
-| **Music removal** | 40–100%. How much of the speech-isolated signal replaces the original mix. Moving it marks the mode **Custom**. |
+| **Music removal** | 0–100%. How much of the speech-isolated signal replaces the original mix. Moving it marks the mode **Custom**. |
 | **Voice boost** | 0–200% output gain; 100% is the midpoint. 0 mutes. A soft safety ceiling prevents clipping. |
 | **Extra cleanup** | GTCRN second speech pass, on by default. Removes speech-like music (cello/strings, quiet backing voices) that survives FastEnhancer; +1.5 dB makeup offsets the level it removes. Turn off for the lighter single-pass sound. |
 | **Click guard** | On by default and independent of the modes. A 10 ms look-ahead transient ducker that softens keyboard, mouse and other short clicks (2 ms level vs a 40 ms baseline, ~14 ms hold, −26 dB duck). Turn off for the untouched transient response. |
@@ -103,7 +103,7 @@ soft clip ceiling.
 | Click guard makes speech sound clipped | **Ducking strength** lower (e.g. 50–70%), or turn Click guard off | Clicks come back proportionally. |
 | Faint room tone, leftover bed or quiet voices in pauses | **Residual gate**: raise **Gate strength** slowly, then set **Threshold** just above the leftover level (start −55 dBFS) | Too high a threshold chops quiet speech tails. Off at 0%. |
 | Quiet streamer, too quiet overall | **Voice boost** (up to 200%) | The limiter/ceiling keeps peaks under control. |
-| Want more original music/ambience back | **Music removal** (down to 40%) or a lighter mode | More music and noise leak with the voice. |
+| Want more original music/ambience back | **Music removal** (down to 0%) or a lighter mode | More music and noise leak with the voice. |
 
 Advanced fields persist independently of the three mode chips; **Reset** in the
 popup or **Reset all tuning** on the page puts everything back to defaults.

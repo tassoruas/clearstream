@@ -37,7 +37,7 @@ export const PRESETS = Object.freeze({
 export const DEFAULTS = Object.freeze({
   aiModel: 'studio', // 'studio' (DPDFNet-2 48 kHz HR) or 'lite' (FastEnhancer_S)
   postFilter: 75, // 0–100 % Studio AI perceptual spectral post-filter (polishes noise/fan/music floor)
-  removal: 100, // 40–100: how much of the speech-isolated signal replaces the original mix
+  removal: 100, // 0–100: how much of the speech-isolated signal replaces the original mix
   cleanup: true, // optional GTCRN second pass: removes lingering speech-like music
   clickGuard: true, // look-ahead transient ducker: softens keyboard, mouse and other clicks
   boost: 100, // 0–200 % output gain (0 mutes, 100 is the midpoint)
@@ -52,7 +52,7 @@ export const DEFAULTS = Object.freeze({
 
 export const LIMITS = Object.freeze({
   postFilter: Object.freeze({ min: 0, max: 100 }),
-  removal: Object.freeze({ min: 40, max: 100 }),
+  removal: Object.freeze({ min: 0, max: 100 }),
   boost: Object.freeze({ min: 0, max: 200 }),
   clarityDb: Object.freeze({ min: 0, max: 8 }),
   lowCutHz: Object.freeze({ min: 40, max: 240 }),
@@ -144,8 +144,10 @@ export function applyPreset(id) {
 
 export function removalLabel(value) {
   const n = Number(value);
+  if (n <= 0) return 'Off';
   if (n >= 97) return 'Maximum';
   if (n >= 82) return 'Strong';
   if (n >= 68) return 'Moderate';
-  return 'Light';
+  if (n >= 30) return 'Light';
+  return 'Subtle';
 }

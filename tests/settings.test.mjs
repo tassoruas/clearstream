@@ -107,6 +107,8 @@ assert.equal(applyPreset('light').cleanup, false);
 assert.equal(presetFor(applyPreset('balanced')), 'balanced');
 
 // Bounds + rounding stay sane.
+assert.equal(normalizeSettings({ removal: 0 }).removal, 0, 'removal allows 0%');
+assert.equal(normalizeSettings({ removal: -25 }).removal, 0, 'negative removal clamps to 0%');
 assert.deepEqual(normalizeSettings({
   aiModel: 'invalid', postFilter: 999,
   removal: 999, boost: -50, clarityDb: 99, lowCutHz: 999, cleanupAmount: -10,

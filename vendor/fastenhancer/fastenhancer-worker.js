@@ -320,7 +320,7 @@
                     _audio_reader = new AudioReader(new RingBuffer(data.rawSab, Float32Array));
                     _audio_writer = new AudioWriter(new RingBuffer(data.denoisedSab, Float32Array));
                     rawWritePtr = new Int32Array(data.rawSab, 0, 1);
-                    currentWet = Math.max(0, Math.min(1, (data.suppressionLevel || 100) / 100));
+                    currentWet = Math.max(0, Math.min(1, (data.suppressionLevel ?? 100) / 100));
                     targetWet = currentWet;
                     await ensureModel(data.modelUrl || MODEL_PATH);
                     resetState();

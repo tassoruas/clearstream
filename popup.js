@@ -137,7 +137,7 @@ function renderSettings() {
   els.customTag.hidden = matching !== 'custom';
 
   els.removal.value = String(s.removal);
-  fill(els.removal, (s.removal - 40) / 60);
+  fill(els.removal, s.removal / 100);
   els.removalOut.textContent = `${removalLabel(s.removal)} · ${s.removal}%`;
 
   els.boost.value = String(s.boost);
