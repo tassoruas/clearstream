@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ClearStream — Advanced tuning</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main class="page">
+    <header class="top">
+      <div class="brand">
+        <img class="mark" src="icons/icon48.png" alt="">
+        <div>
+          <h1>ClearStream <span>Tuning</span></h1>
+          <p>Manual controls for what you are hearing in this specific video.</p>
+        </div>
+      </div>
+      <div id="livePill" class="pill"><i class="dot"></i><span id="liveText">Not filtering</span></div>
+    </header>
+
+    <p class="notice">
+      Tune what you hear in the current video; settings apply live to every filtered tab and stay saved until you
+      change them. Start or stop filtering from the toolbar popup or <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>.
+    </p>
+    <p id="error" class="error" hidden></p>
+
+    <div class="grid">
+      <section class="card wide" aria-labelledby="aiTitle">
+        <div class="card-head">
+          <div>
+            <h2 id="aiTitle">AI Engine</h2>
+            <p class="hint">48 kHz full-band neural speech isolation running locally in WebAssembly.</p>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="range-block">
+            <div class="range-head">
+              <label>Speech isolation model</label>
+              <output id="aiModelOut">Studio AI · 48 kHz</output>
+            </div>
+            <div class="presets two-up" role="radiogroup" aria-label="AI Engine">
+              <button class="preset ai-model" type="button" role="radio" data-ai-model="studio" aria-checked="true">
+                <span class="preset-name">Studio AI</span>
+                <span class="preset-hint">DPDFNet-2 · best quality</span>
+              </button>
+              <button class="preset ai-model" type="button" role="radio" data-ai-model="lite" aria-checked="false">
+                <span class="preset-name">Lite AI</span>
+                <span class="preset-hint">FastEnhancer · low CPU</span>
+              </button>
+            </div>
+            <p id="aiModelNotice" class="help">Studio AI (DPDFNet-2 48 kHz) uses Dual-Path RNN + deep filtering to erase music, bowed strings, keyboard/mouse clicks, fans and room echo while preserving full-band voice clarity.</p>
+          </div>
+
+          <div class="range-block">
+            <div class="range-head">
+              <label for="postFilter">Noise floor polish</label>
+              <output id="postFilterOut" for="postFilter">75%</output>
+            </div>
+            <input id="postFilter" class="range" type="range" min="0" max="100" step="5" value="75">
+            <div class="scale"><span>0% · raw model</span><span>100% · deepest silence</span></div>
+            <p id="postFilterNotice" class="help">Perceptual spectral post-filter for Studio AI. Tightens residual fan hiss, room tone and music beds without attenuating active speech formants.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="coreTitle">
+        <div class="card-head">
+          <div>
+            <h2 id="coreTitle">Core</h2>
+            <p class="hint">How much to replace and how loud the voice sits.</p>
+          </div>
+          <button id="resetBtn" class="btn" type="button">Reset all tuning</button>
+        </div>
+
+        <div class="presets" role="radiogroup" aria-label="Filter mode">
+          <button class="preset" type="button" role="radio" data-preset="speech" aria-checked="true">
+            <span class="preset-name">Speech only</span>
+            <span class="preset-hint">Max cut</span>
+          </button>
+          <button class="preset" type="button" role="radio" data-preset="balanced" aria-checked="false">
+            <span class="preset-name">Balanced</span>
+            <span class="preset-hint">Pulled back</span>
+          </button>
+          <button class="preset" type="button" role="radio" data-preset="light" aria-checked="false">
+            <span class="preset-name">Light touch</span>
+            <span class="preset-hint">Ambience</span>
+          </button>
+        </div>
+
+        <div class="range-block">
+          <div class="range-head">
+            <label for="removal">Music removal</label>
+            <output id="removalOut" for="removal">Maximum · 100%</output>
+          </div>
+          <input id="removal" class="range" type="range" min="40" max="100" step="1" value="100">
+          <div class="scale"><span>40%</span><span>100%</span></div>
+          <p class="help">Higher means less of the original music mix gets through. Keeping a little (70–90%) can make speech sound more natural.</p>
+        </div>
+
+        <div class="range-block">
+          <div class="range-head">
+            <label for="boost">Voice boost</label>
+            <output id="boostOut" for="boost">100%</output>
+          </div>
+          <input id="boost" class="range" type="range" min="0" max="200" step="5" value="100">
+          <div class="scale"><span>Mute</span><span>200%</span></div>
+          <p class="help">Overall output gain. 100% is neutral; raising it lifts quiet streamers, with a soft ceiling guarding against clipping.</p>
+        </div>
+
+        <label class="toggle-row" for="cleanup">
+          <span>
+            <b>Extra cleanup</b>
+            <small>GTCRN second speech pass for cello, strings and quiet backing voices</small>
+          </span>
+          <input id="cleanup" class="switch" type="checkbox" checked>
+        </label>
+
+        <label class="toggle-row" for="clickGuard">
+          <span>
+            <b>Click guard</b>
+            <small>Look-ahead transient ducker for keyboard and mouse clicks</small>
+          </span>
+          <input id="clickGuard" class="switch" type="checkbox" checked>
+        </label>
+      </section>
+
+      <section class="card" aria-labelledby="toneTitle">
+        <div class="card-head">
+          <div>
+            <h2 id="toneTitle">Voice tone</h2>
+            <p class="hint">Shape what survives the isolators.</p>
+          </div>
+        </div>
+
+        <div class="range-block">
+          <div class="range-head">
+            <label for="lowCut">Low cut</label>
+            <output id="lowCutOut" for="lowCut">80 Hz</output>
+          </div>
+          <input id="lowCut" class="range" type="range" min="40" max="240" step="5" value="80">
+          <div class="scale"><span>40 Hz · warmer</span><span>240 Hz · less rumble</span></div>
+          <p class="help">A high-pass on the input. Raise it to thin out bass, rumble, room boom or low cello notes; lower it if the voice sounds too thin.</p>
+        </div>
+
+        <div class="range-block">
+          <div class="range-head">
+            <label for="clarity">Clarity</label>
+            <output id="clarityOut" for="clarity">2.5 dB</output>
+          </div>
+          <input id="clarity" class="range" type="range" min="0" max="8" step="0.5" value="2.5">
+          <div class="scale"><span>0 dB · natural</span><span>8 dB · forward</span></div>
+          <p class="help">Presence lift around 3 kHz. More helps consonants cut through; too much can make “s” and “t” sounds sharp.</p>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="cleanupTitle">
+        <div class="card-head">
+          <div>
+            <h2 id="cleanupTitle">Second-pass cleanup</h2>
+            <p class="hint">How much GTCRN is blended over FastEnhancer.</p>
+          </div>
+        </div>
+
+        <div class="range-block">
+          <div class="range-head">
+            <label for="cleanupAmount">Cleanup blend</label>
+            <output id="cleanupAmountOut" for="cleanupAmount">100%</output>
+          </div>
+          <input id="cleanupAmount" class="range" type="range" min="0" max="100" step="5" value="100">
+          <div class="scale"><span>0% · FastEnhancer only</span><span>100% · full GTCRN</span></div>
+          <p id="cleanupNotice" class="help">Extra cleanup is on. Lower the blend if GTCRN removes quiet speech or makes the voice sound muffled; keep it high to remove lingering strings and voices.</p>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="clickTitle">
+        <div class="card-head">
+          <div>
+            <h2 id="clickTitle">Click guard</h2>
+            <p class="hint">Trade click removal against soft consonants.</p>
+          </div>
+        </div>
+
+        <div class="range-block">
+          <div class="range-head">
+            <label for="cgSensitivity">Detection threshold</label>
+            <output id="cgSensitivityOut" for="cgSensitivity">3.5×</output>
+          </div>
+          <input id="cgSensitivity" class="range" type="range" min="2.8" max="5" step="0.1" value="3.5">
+          <div class="scale"><span>2.8× · catches more</span><span>5.0× · only big spikes</span></div>
+          <p class="help">A click triggers when its 2 ms level is this many times the recent 40 ms level. Lower catches softer mouse/keyboard ticks but may soften hard consonants. Duck depth is 26 dB at 100% and 150% asks for 39 dB, capped at 36 dB.</p>
+        </div>
+
+        <div class="range-block">
+          <div class="range-head">
+            <label for="cgStrength">Ducking strength</label>
+            <output id="cgStrengthOut" for="cgStrength">100% · 26 dB</output>
+          </div>
+          <input id="cgStrength" class="range" type="range" min="0" max="150" step="5" value="100">
+          <div class="scale"><span>0% · no duck</span><span>150% · 36 dB</span></div>
+          <p id="clickNotice" class="help">Raise it if clicks still pop through; lower it if speech sounds clipped or lispy. Ducking lasts about 14 ms with a 20 ms release.</p>
+        </div>
+      </section>
+
+      <section class="card wide" aria-labelledby="gateTitle">
+        <div class="card-head">
+          <div>
+            <h2 id="gateTitle">Residual gate</h2>
+            <p class="hint">Optional downward expander for whatever is left underneath the voice.</p>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="range-block">
+            <div class="range-head">
+              <label for="gateStrength">Gate strength</label>
+              <output id="gateStrengthOut" for="gateStrength">0%</output>
+            </div>
+            <input id="gateStrength" class="range" type="range" min="0" max="100" step="5" value="0">
+            <div class="scale"><span>0% · off</span><span>100% · up to 24 dB under threshold</span></div>
+          </div>
+          <div class="range-block">
+            <div class="range-head">
+              <label for="gateThreshold">Threshold</label>
+              <output id="gateThresholdOut" for="gateThreshold">−55 dB</output>
+            </div>
+            <input id="gateThreshold" class="range" type="range" min="-75" max="-30" step="1" value="-55">
+            <div class="scale"><span>−75 dB · very quiet only</span><span>−30 dB · aggressive</span></div>
+          </div>
+        </div>
+        <p id="gateSummary" class="help">Off. Raise <b>Gate strength</b> to push down quiet room tone, leftover music beds or faint voices in pauses.</p>
+        <p class="help warn">Use gently: a high threshold also catches soft speech tails and can make words sound clipped. Signals below the threshold are pushed down with a 6 dB soft knee; the gate opens quickly in ~6 ms when speech returns and closes smoothly over ~18 ms.</p>
+      </section>
+    </div>
+
+    <footer class="footer">
+      <span class="privacy">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="4" y="10" width="16" height="11" rx="2.5"/>
+          <path d="M8 10V7a4 4 0 0 1 8 0v3"/>
+        </svg>
+        On-device · nothing uploaded
+      </span>
+      <span class="footer-actions">
+        <span id="version" class="version">v2.0.0</span>
+        <button id="closeBtn" class="btn" type="button">Close</button>
+      </span>
+    </footer>
+  </main>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

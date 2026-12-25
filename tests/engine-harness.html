@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>ClearStream engine harness</title></head>
+<body>
+<!--
+  Headless engine harness. Loads the real audio-engine.js graph (worker, ring-buffer
+  worklet, GTCRN second pass, tone chain, fades) without tabCapture or any visible window.
+  Driven by tests/engine-headless.mjs.
+-->
+<script type="module">
+import { createEngine } from '../audio-engine.js';
+import { DEFAULTS } from '../settings.js';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const bufferPromises = new Map();
+
+async function loadMix(ctx, asset = 'assets/mix.wav') {
+  if (!bufferPromises.has(asset)) {
+    bufferPromises.set(asset, fetch(asset)
+      .then((r) => r.arrayBuffer())
+      .then((b) => ctx.decodeAudioData(b)));
+  }
+  return bufferPromises.get(asset);
+}
+
+function toBase64(bytes) {
+  const chunk = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  return btoa(binary);
+}
+
+window.runTake = async function runTake({ aiModel = DEFAULTS.aiModel, postFilter = DEFAULTS.postFilter, cleanup = true, clickGuard = true, seconds = 8.2, removal = 100, asset = 'assets/mix.wav' } = {}) {
+  const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+  await ctx.resume();
+  const engine = await createEngine(ctx, { ...DEFAULTS, aiModel, postFilter, cleanup, clickGuard, removal });
+  const mix = await loadMix(ctx, asset);
+  const src = ctx.createBufferSource();
+  src.buffer = mix;
+  src.connect(engine.input);
+  const dest = ctx.createMediaStreamDestination();
+  engine.output.connect(dest);
+  const rec = new MediaRecorder(dest.stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 128000 });
+  const chunks = [];
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.start(250);
+  await sleep(120);
+  const startAt = ctx.currentTime + 0.03;
+  src.start(startAt);
+  engine.start();
+  await sleep(seconds * 1000);
+  const levelsBefore = engine.levels();
+  const debug = engine.debugState();
+  const stopped = new Promise((resolve) => { rec.onstop = resolve; });
+  rec.stop();
+  await stopped;
+  src.stop();
+  await engine.fadeOut(0.05);
+  engine.destroy();
+  const sampleRate = ctx.sampleRate;
+  await ctx.close();
+  const blob = new Blob(chunks, { type: 'audio/webm' });
+  const buf = await blob.arrayBuffer();
+  return {
+    base64: toBase64(new Uint8Array(buf)),
+    bytes: blob.size,
+    sampleRate,
+    levelsBefore,
+    debug,
+  };
+};
+window.labReady = true;
+</script>
+</body>
+</html>

@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>ClearStream click-guard harness</title></head>
+<body>
+<!--
+  Headless AudioWorklet test harness for click-guard-worklet.js. Builds a
+  deterministic speech-like + click signal in the page, plays it through the
+  real click guard twice (disabled, enabled), records both takes and returns
+  them to tests/clickguard-worklet.mjs.
+-->
+<script type="module">
+const SR = 48000;
+const DURATION = 5.0;
+const SPEECH_SEGMENTS = [[0.70, 1.15], [1.55, 2.05], [2.45, 2.95], [3.35, 3.85], [4.25, 4.70]];
+const CLICKS = [
+  { timeSec: 0.25, kind: 'clack', peak: 0.32 },
+  { timeSec: 0.45, kind: 'mouse', peak: 0.30 },
+  { timeSec: 1.32, kind: 'tick', peak: 0.28 },
+  { timeSec: 2.22, kind: 'clack', peak: 0.34 },
+  { timeSec: 3.12, kind: 'mouse', peak: 0.30 },
+  { timeSec: 4.02, kind: 'clack', peak: 0.32 },
+  { timeSec: 4.86, kind: 'tick', peak: 0.28 },
+];
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function buildSignal() {
+  const n = Math.round(DURATION * SR);
+  const x = new Float32Array(n);
+  const rnd = mulberry32(777);
+
+  // Speech-like syllables: a gliding harmonic source through three formants,
+  // with a short fricative-like noise burst at each onset.
+  for (let si = 0; si < SPEECH_SEGMENTS.length; si++) {
+    const [a, b] = SPEECH_SEGMENTS[si];
+    const s0 = Math.round(a * SR), s1 = Math.round(b * SR), len = s1 - s0;
+    const f0 = 150 + si * 6;
+    let phase = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / SR, dur = len / SR;
+      const env = Math.min(1, t / 0.025) * Math.min(1, Math.max(0, (dur - t) / 0.07));
+      const f = f0 * (1 + 0.06 * Math.sin(2 * Math.PI * 1.7 * t));
+      phase += (2 * Math.PI * f) / SR;
+      let v = 0;
+      for (let k = 1; k <= 24; k++) {
+        const fk = k * f;
+        if (fk > 7000) break;
+        const w = 0.11 * Math.exp(-(((fk - 620) / 130) ** 2))
+          + 0.08 * Math.exp(-(((fk - 1150) / 190) ** 2))
+          + 0.04 * Math.exp(-(((fk - 2550) / 300) ** 2))
+          + 0.015 * Math.exp(-(((fk - 3600) / 500) ** 2));
+        v += w * Math.sin(k * phase + k * 0.7);
+      }
+      const cons = t < 0.035 ? (rnd() * 2 - 1) * 0.055 * Math.exp(-t / 0.012) : 0;
+      x[s0 + i] += env * (v * 1.25 + cons);
+    }
+  }
+
+  // Clicks in the gaps: switch thock/clack, mouse click, and a sharp tick.
+  for (let ci = 0; ci < CLICKS.length; ci++) {
+    const c = CLICKS[ci];
+    const cr = mulberry32(500 + ci * 41);
+    const len = Math.round(0.06 * SR);
+    const click = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
+      const t = i / SR, r = cr() * 2 - 1;
+      if (c.kind === 'mouse') {
+        click[i] = r * Math.exp(-t / 0.0008) * 0.8 + Math.sin(2 * Math.PI * 3200 * t) * Math.exp(-t / 0.0015) * 0.8
+          + Math.sin(2 * Math.PI * 900 * t) * Math.exp(-t / 0.003) * 0.4;
+      } else if (c.kind === 'clack') {
+        click[i] = Math.sin(2 * Math.PI * 950 * t) * Math.exp(-t / 0.007) + Math.sin(2 * Math.PI * 1900 * t) * Math.exp(-t / 0.004) * 0.6
+          + r * Math.exp(-t / 0.0025) * 0.7;
+      } else {
+        click[i] = r * Math.exp(-t / 0.0012) + Math.sin(2 * Math.PI * 4200 * t) * Math.exp(-t / 0.0018) * 0.6;
+      }
+    }
+    let pk = 0;
+    for (const v of click) pk = Math.max(pk, Math.abs(v));
+    const at = Math.round(c.timeSec * SR);
+    for (let i = 0; i < len && at + i < n; i++) x[at + i] += (click[i] / pk) * c.peak;
+  }
+
+  // Keep the test signal below full scale; remember one global scale so speech
+  // and click levels stay comparable between takes.
+  let peak = 0;
+  for (const v of x) peak = Math.max(peak, Math.abs(v));
+  const gain = peak > 0.9 ? 0.9 / peak : 1;
+  for (let i = 0; i < n; i++) x[i] *= gain;
+  return { samples: x, peak, gain };
+}
+
+function toBase64(bytes) {
+  const chunk = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  return btoa(binary);
+}
+
+const signal = buildSignal();
+window.guardFixture = {
+  sampleRate: SR,
+  durationSec: DURATION,
+  speechSegments: SPEECH_SEGMENTS,
+  clicks: CLICKS,
+  inputF32Base64: toBase64(new Uint8Array(signal.samples.buffer)),
+};
+
+window.runGuardTake = async function runGuardTake({ enabled = true, seconds = 5.35 } = {}) {
+  const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+  await ctx.resume();
+  await ctx.audioWorklet.addModule('../click-guard-worklet.js');
+  const node = new AudioWorkletNode(ctx, 'click-guard-processor', {
+    numberOfInputs: 1,
+    numberOfOutputs: 1,
+    channelCount: 1,
+    channelCountMode: 'explicit',
+    channelInterpretation: 'speakers',
+    outputChannelCount: [1],
+    processorOptions: { enabled },
+  });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('click guard processor did not signal ready')), 4000);
+    node.port.onmessage = (event) => {
+      if (event.data?.type !== 'PROCESSOR_READY') return;
+      clearTimeout(timer);
+      resolve();
+    };
+    node.onprocessorerror = (event) => { clearTimeout(timer); reject(new Error(event?.message || 'click guard crashed')); };
+  });
+
+  const buffer = ctx.createBuffer(1, signal.samples.length, 48000);
+  buffer.copyToChannel(signal.samples, 0);
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+  src.connect(node);
+
+  const dest = ctx.createMediaStreamDestination();
+  node.connect(dest);
+  const rec = new MediaRecorder(dest.stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 128000 });
+  const chunks = [];
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.start(250);
+  await new Promise((r) => setTimeout(r, 120));
+  src.start(ctx.currentTime + 0.03);
+  await new Promise((r) => setTimeout(r, seconds * 1000));
+  const stopped = new Promise((resolve) => { rec.onstop = resolve; });
+  rec.stop();
+  await stopped;
+  src.stop();
+  await ctx.close();
+
+  const blob = new Blob(chunks, { type: 'audio/webm' });
+  const buf = await blob.arrayBuffer();
+  return { base64: toBase64(new Uint8Array(buf)), bytes: blob.size, sampleRate: 48000 };
+};
+
+window.guardReady = true;
+</script>
+</body>
+</html>

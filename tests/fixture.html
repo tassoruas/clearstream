@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>ClearStream fixture — streamer voice over music</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0b1018; color: #e9f1f8; font-family: "Segoe UI", system-ui, sans-serif; }
+    main { width: min(560px, 90vw); padding: 32px; border-radius: 22px; background: #121b27; border: 1px solid rgba(255,255,255,.09); box-shadow: 0 24px 70px rgba(0,0,0,.4); }
+    .tag { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: #6febd0; margin-bottom: 14px; }
+    h1 { margin: 0 0 10px; font-size: 28px; line-height: 1.15; letter-spacing: -.02em; }
+    p { margin: 0 0 18px; color: #92a4b8; line-height: 1.55; font-size: 14px; }
+    audio { width: 100%; margin: 4px 0 18px; }
+    .facts { display: flex; flex-wrap: wrap; gap: 8px; }
+    .fact { font-size: 12px; color: #b9c9d9; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.07); padding: 6px 10px; border-radius: 999px; }
+    code { color: #7cf4d6; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="tag">Test fixture</div>
+    <h1>Streamer voice + instrumental music</h1>
+    <p>A text-to-speech voice sits on top of a synthesized instrumental at <strong>0 dB SNR</strong> (equal loudness). Enable ClearStream on this tab to hear the music drop away.</p>
+    <audio id="audio" src="assets/mix.wav" loop preload="auto" controls></audio>
+    <div class="facts">
+      <span class="fact">48 kHz stereo</span>
+      <span class="fact">Speech starts at 0.8 s</span>
+      <span class="fact">24 s loop</span>
+      <span class="fact"><code>window.fixture</code> ready</span>
+    </div>
+  </main>
+  <script>
+    const audio = document.getElementById('audio');
+    window.fixture = {
+      audio,
+      get time() { return audio.currentTime; },
+      async start(offset = 0) {
+        audio.currentTime = offset;
+        await audio.play();
+        return audio.currentTime;
+      },
+      pause() { audio.pause(); },
+    };
+  </script>
+</body>
+</html>

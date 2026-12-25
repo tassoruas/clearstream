@@ -1,0 +1,12 @@
+{
+  "sampleRate": 48000,
+  "durationSec": 24,
+  "speechStartSec": 0.8,
+  "speechDurationSec": 17.797020833333335,
+  "snrDb": 0,
+  "peakTrim": 0.7337132856838987,
+  "speechRmsDb": -22.689472338114346,
+  "musicRmsDb": -22.689472338591578,
+  "mixPeak": 0.94,
+  "note": "speech.wav is the exact clean stem at the same gain as in mix.wav"
+}

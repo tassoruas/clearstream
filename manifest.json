@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "ClearStream — AI Speech & Noise Filter",
+  "short_name": "ClearStream",
+  "version": "2.0.0",
+  "description": "Hear the voice, not the noise. On-device 48 kHz AI speech isolation and noise cancellation for any browser tab.",
+  "minimum_chrome_version": "116",
+  "permissions": ["tabCapture", "offscreen", "storage", "activeTab"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ClearStream — filter this tab's music",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "commands": {
+    "toggle-filter": {
+      "suggested_key": { "default": "Alt+Shift+S" },
+      "description": "Turn speech filtering on or off for the current tab"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; object-src 'self'"
+  }
+}
