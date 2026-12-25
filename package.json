@@ -3,6 +3,14 @@
   "version": "2.0.0",
   "private": true,
   "description": "ClearStream — Studio-grade 48 kHz real-time AI noise cancellation & speech isolation for any tab (Chrome MV3 extension)",
+  "homepage": "https://github.com/tassoruas/clearstream",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tassoruas/clearstream.git"
+  },
+  "bugs": {
+    "url": "https://github.com/tassoruas/clearstream/issues"
+  },
   "type": "module",
   "scripts": {
     "fixtures": "node tests/make-fixtures.mjs",

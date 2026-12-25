@@ -71,10 +71,11 @@ AI (FastEnhancer)** at any time on the **Advanced** tuning page.
 While filtering is running you can change any control and hear the effect live.
 Settings are global and persist; each tab has an independent on/off session.
 
-For finer control, press **Advanced** in the popup's Mode header. The tuning page
-opens in its own tab and changes apply live to every filtered tab:
+For finer control, press **Advanced** in the popup's Mode header. Every
+advanced control stays right inside the extension popup (no separate tab) and
+changes apply live to every filtered tab:
 
-![ClearStream Advanced tuning page](docs/tuning.png)
+![ClearStream in-popup Advanced tuning](docs/tuning.png)
 
 ### Controls
 
@@ -173,9 +174,8 @@ stereo tab audio ──▶ offscreen AudioContext (48 kHz)
   shortcut, per-tab badges, capture IDs and the offscreen document lifecycle.
   It never touches audio.
 - **Popup** (`popup.js`) starts/stops capture, renders live meters and edits
-  settings. When it closes, filtering continues. **Advanced** opens
-  `options.html`, a full tuning page that saves through the same service worker
-  so changes apply live to every filtered tab.
+  both main and **Advanced** tuning settings right inside the popup. When it
+  closes, filtering continues.
 - **Offscreen document** (`offscreen.js`) captures the tab with
   `chrome.tabCapture.getMediaStreamId` + `getUserMedia`, builds one
   `AudioContext` per filtered tab, and owns recording/diagnostic hooks used by
@@ -427,8 +427,7 @@ click-guard-worklet.js     look-ahead transient ducker AudioWorklet (own code)
 residual-gate-worklet.js   optional downward-expander AudioWorklet (own code)
 offscreen.html / .js       hidden document: tab capture, sessions, diagnostics/test hooks
 settings.js                shared presets, defaults, limits and validation
-popup.html / .css / .js    toolbar UI
-options.html / .css / .js  Advanced tuning page (opens in a tab)
+popup.html / .css / .js    toolbar UI (main view + in-popup Advanced tuning)
 icons/                     rendered PNG icons (16/32/48/128) + generator in scripts/
 vendor/                    FastEnhancer + GTCRN WASM/worklets and license texts
 scripts/make-icons.py      icon renderer (stdlib only)

@@ -40,4 +40,5 @@ ClearStream makes **zero network requests** at runtime. All neural network weigh
 
 ## 6. Contact
 
-If you have questions about this privacy policy or want to inspect the source code, please open an issue on the ClearStream GitHub repository.
+If you have questions about this privacy policy or want to inspect the source code, please open an issue on GitHub:
+https://github.com/tassoruas/clearstream/issues

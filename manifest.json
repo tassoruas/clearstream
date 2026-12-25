@@ -4,6 +4,7 @@
   "short_name": "ClearStream",
   "version": "2.0.0",
   "description": "Hear the voice, not the noise. On-device 48 kHz AI speech isolation and noise cancellation for any browser tab.",
+  "homepage_url": "https://github.com/tassoruas/clearstream",
   "minimum_chrome_version": "116",
   "permissions": ["tabCapture", "offscreen", "storage", "activeTab"],
   "background": {
@@ -18,10 +19,6 @@
       "32": "icons/icon32.png",
       "48": "icons/icon48.png"
     }
-  },
-  "options_ui": {
-    "page": "options.html",
-    "open_in_tab": true
   },
   "commands": {
     "toggle-filter": {

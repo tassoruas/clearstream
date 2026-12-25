@@ -37,135 +37,261 @@
 
     <p id="error" class="error" role="alert" hidden></p>
 
-    <section class="hero" aria-label="Filtering">
-      <svg class="hero-art" viewBox="0 0 220 160" aria-hidden="true">
-        <defs>
-          <linearGradient id="ringG" x1="220" y1="0" x2="0" y2="160" gradientUnits="userSpaceOnUse">
-            <stop stop-color="#42E2B8" stop-opacity=".5"/>
-            <stop offset="1" stop-color="#5AA9FF" stop-opacity=".02"/>
-          </linearGradient>
-        </defs>
-        <g fill="none" stroke="url(#ringG)" stroke-width="1.4">
-          <circle cx="208" cy="14" r="40"/>
-          <circle cx="208" cy="14" r="70"/>
-          <circle cx="208" cy="14" r="100"/>
-          <circle cx="208" cy="14" r="130"/>
-          <circle cx="208" cy="14" r="160"/>
-        </g>
-      </svg>
+    <div id="mainView" class="view">
+      <section class="hero" aria-label="Filtering">
+        <svg class="hero-art" viewBox="0 0 220 160" aria-hidden="true">
+          <defs>
+            <linearGradient id="ringG" x1="220" y1="0" x2="0" y2="160" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#42E2B8" stop-opacity=".5"/>
+              <stop offset="1" stop-color="#5AA9FF" stop-opacity=".02"/>
+            </linearGradient>
+          </defs>
+          <g fill="none" stroke="url(#ringG)" stroke-width="1.4">
+            <circle cx="208" cy="14" r="40"/>
+            <circle cx="208" cy="14" r="70"/>
+            <circle cx="208" cy="14" r="100"/>
+            <circle cx="208" cy="14" r="130"/>
+            <circle cx="208" cy="14" r="160"/>
+          </g>
+        </svg>
 
-      <div id="heroOff" class="hero-off">
-        <p class="eyebrow"><i class="eyebrow-dot"></i>Studio AI · 48 kHz voice isolation</p>
-        <h2>Hear the voice.<br><span>Lose the noise.</span></h2>
-        <p class="lede">Strips music, clicks and noise in real time.</p>
-        <button id="startBtn" class="primary" type="button">
-          <span class="primary-main">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
-              <path d="M12 3v9"/>
-              <path d="M6.6 6.8a8 8 0 1 0 10.8 0"/>
-            </svg>
-            <span id="startLabel">Start filtering</span>
-          </span>
-          <span class="shortcut" aria-hidden="true"><kbd>Alt</kbd><kbd>Shift</kbd><kbd>S</kbd></span>
-        </button>
-      </div>
-
-      <div id="heroOn" class="hero-on" hidden>
-        <div class="live-now">
-          <span class="pulse" aria-hidden="true"></span>
-          <div class="live-text">
-            <b id="liveSite">This tab</b>
-            <small id="liveTitle">Speech isolation is on</small>
-          </div>
-        </div>
-        <div class="live-actions">
-          <span id="timer" class="timer">00:00</span>
-          <button id="stopBtn" class="stop-btn" type="button">
-            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
-            Stop
+        <div id="heroOff" class="hero-off">
+          <p class="eyebrow"><i class="eyebrow-dot"></i>Studio AI · 48 kHz voice isolation</p>
+          <h2>Hear the voice.<br><span>Lose the noise.</span></h2>
+          <p class="lede">Strips music, clicks and noise in real time.</p>
+          <button id="startBtn" class="primary" type="button">
+            <span class="primary-main">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+                <path d="M12 3v9"/>
+                <path d="M6.6 6.8a8 8 0 1 0 10.8 0"/>
+              </svg>
+              <span id="startLabel">Start filtering</span>
+            </span>
+            <span class="shortcut" aria-hidden="true"><kbd>Alt</kbd><kbd>Shift</kbd><kbd>S</kbd></span>
           </button>
         </div>
-      </div>
-    </section>
 
-    <section id="meters" class="card meters" aria-label="Live audio levels" hidden>
-      <div class="meter-row">
-        <span class="meter-label"><i class="m-dot original"></i>Original</span>
-        <div class="meter-track"><i id="inBar" class="meter-fill original"></i></div>
-        <span id="inDb" class="meter-db">–</span>
-      </div>
-      <div class="meter-row">
-        <span class="meter-label"><i class="m-dot filtered"></i>Filtered</span>
-        <div class="meter-track"><i id="outBar" class="meter-fill filtered"></i></div>
-        <span id="outDb" class="meter-db">–</span>
-      </div>
-      <p class="meter-note"><span class="live-tick"></span>Live levels from this tab</p>
-    </section>
-
-    <section class="card controls" aria-label="Filter settings">
-      <div class="section-head">
-        <span class="section-title">Mode</span>
-        <span id="customTag" class="custom-tag" hidden>Custom</span>
-        <div class="head-actions">
-          <button id="resetBtn" class="text-btn" type="button">Reset</button>
-          <button id="advancedBtn" class="text-btn accent" type="button" title="Open advanced tuning">Advanced</button>
+        <div id="heroOn" class="hero-on" hidden>
+          <div class="live-now">
+            <span class="pulse" aria-hidden="true"></span>
+            <div class="live-text">
+              <b id="liveSite">This tab</b>
+              <small id="liveTitle">Speech isolation is on</small>
+            </div>
+          </div>
+          <div class="live-actions">
+            <span id="timer" class="timer">00:00</span>
+            <button id="stopBtn" class="stop-btn" type="button">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+              Stop
+            </button>
+          </div>
         </div>
-      </div>
+      </section>
 
-      <div class="presets" role="radiogroup" aria-label="Filtering mode">
-        <button class="preset" type="button" role="radio" data-preset="speech" aria-checked="true">
-          <span class="preset-name">Speech only</span>
-          <span class="preset-hint">Max cut</span>
-        </button>
-        <button class="preset" type="button" role="radio" data-preset="balanced" aria-checked="false">
-          <span class="preset-name">Balanced</span>
-          <span class="preset-hint">Pulled back</span>
-        </button>
-        <button class="preset" type="button" role="radio" data-preset="light" aria-checked="false">
-          <span class="preset-name">Light touch</span>
-          <span class="preset-hint">Ambience</span>
-        </button>
-      </div>
-
-      <div class="slider-row">
-        <div class="slider-head">
-          <label for="removal">Music removal</label>
-          <output id="removalOut" for="removal">Maximum · 100%</output>
+      <section id="meters" class="card meters" aria-label="Live audio levels" hidden>
+        <div class="meter-row">
+          <span class="meter-label"><i class="m-dot original"></i>Original</span>
+          <div class="meter-track"><i id="inBar" class="meter-fill original"></i></div>
+          <span id="inDb" class="meter-db">–</span>
         </div>
-        <input id="removal" class="range" type="range" min="40" max="100" step="1" value="100">
-        <div class="range-scale" aria-hidden="true"><span>40%</span><span>100%</span></div>
-      </div>
-
-      <div class="slider-row">
-        <div class="slider-head">
-          <label for="boost">Voice boost</label>
-          <output id="boostOut" for="boost">100%</output>
+        <div class="meter-row">
+          <span class="meter-label"><i class="m-dot filtered"></i>Filtered</span>
+          <div class="meter-track"><i id="outBar" class="meter-fill filtered"></i></div>
+          <span id="outDb" class="meter-db">–</span>
         </div>
-        <input id="boost" class="range" type="range" min="0" max="200" step="5" value="100">
-        <div class="range-scale" aria-hidden="true"><span>Mute</span><span>200%</span></div>
+        <p class="meter-note"><span class="live-tick"></span>Live levels from this tab</p>
+      </section>
+
+      <section class="card controls" aria-label="Filter settings">
+        <div class="section-head">
+          <span class="section-title">Mode</span>
+          <span id="customTag" class="custom-tag" hidden>Custom</span>
+          <div class="head-actions">
+            <button id="resetBtn" class="text-btn" type="button">Reset</button>
+            <button id="advancedBtn" class="text-btn accent" type="button" title="Open advanced tuning">Advanced</button>
+          </div>
+        </div>
+
+        <div class="presets" role="radiogroup" aria-label="Filtering mode">
+          <button class="preset" type="button" role="radio" data-preset="speech" aria-checked="true">
+            <span class="preset-name">Speech only</span>
+            <span class="preset-hint">Max cut</span>
+          </button>
+          <button class="preset" type="button" role="radio" data-preset="balanced" aria-checked="false">
+            <span class="preset-name">Balanced</span>
+            <span class="preset-hint">Pulled back</span>
+          </button>
+          <button class="preset" type="button" role="radio" data-preset="light" aria-checked="false">
+            <span class="preset-name">Light touch</span>
+            <span class="preset-hint">Ambience</span>
+          </button>
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-head">
+            <label for="removal">Music removal</label>
+            <output id="removalOut" for="removal">Maximum · 100%</output>
+          </div>
+          <input id="removal" class="range" type="range" min="40" max="100" step="1" value="100">
+          <div class="range-scale" aria-hidden="true"><span>40%</span><span>100%</span></div>
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-head">
+            <label for="boost">Voice boost</label>
+            <output id="boostOut" for="boost">100%</output>
+          </div>
+          <input id="boost" class="range" type="range" min="0" max="200" step="5" value="100">
+          <div class="range-scale" aria-hidden="true"><span>Mute</span><span>200%</span></div>
+        </div>
+
+        <label class="toggle-row" for="cleanup">
+          <span>
+            <b>Extra cleanup</b>
+            <small>Second speech pass removes lingering music</small>
+          </span>
+          <input id="cleanup" class="switch" type="checkbox" checked>
+        </label>
+
+        <label class="toggle-row" for="clickGuard">
+          <span>
+            <b>Click guard</b>
+            <small>Softens keyboard, mouse and other clicks</small>
+          </span>
+          <input id="clickGuard" class="switch" type="checkbox" checked>
+        </label>
+      </section>
+
+      <div id="others" class="others" hidden>
+        <span id="othersText">Also filtering 1 other tab</span>
+        <button id="stopAllBtn" class="text-btn" type="button">Stop all</button>
       </div>
-
-      <label class="toggle-row" for="cleanup">
-        <span>
-          <b>Extra cleanup</b>
-          <small>Second speech pass removes lingering music</small>
-        </span>
-        <input id="cleanup" class="switch" type="checkbox" checked>
-      </label>
-
-      <label class="toggle-row" for="clickGuard">
-        <span>
-          <b>Click guard</b>
-          <small>Softens keyboard, mouse and other clicks</small>
-        </span>
-        <input id="clickGuard" class="switch" type="checkbox" checked>
-      </label>
-    </section>
-
-    <div id="others" class="others" hidden>
-      <span id="othersText">Also filtering 1 other tab</span>
-      <button id="stopAllBtn" class="text-btn" type="button">Stop all</button>
     </div>
+
+    <section id="advancedView" class="adv-view" aria-label="Advanced tuning" hidden>
+      <div class="adv-bar">
+        <button id="backBtn" class="back-btn" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 18l-6-6 6-6"/>
+          </svg>
+          Back
+        </button>
+        <span class="adv-title">Advanced tuning</span>
+        <button id="advResetBtn" class="text-btn" type="button">Reset all</button>
+      </div>
+
+      <div class="adv-scroll">
+        <div class="card adv-card">
+          <div class="section-head">
+            <span class="section-title">AI Engine</span>
+            <output id="aiModelOut" class="adv-out">Studio AI · 48 kHz</output>
+          </div>
+          <div class="presets two-up" role="radiogroup" aria-label="AI Engine">
+            <button class="preset ai-model" type="button" role="radio" data-ai-model="studio" aria-checked="true">
+              <span class="preset-name">Studio AI</span>
+              <span class="preset-hint">DPDFNet-2 · best</span>
+            </button>
+            <button class="preset ai-model" type="button" role="radio" data-ai-model="lite" aria-checked="false">
+              <span class="preset-name">Lite AI</span>
+              <span class="preset-hint">FastEnhancer · light</span>
+            </button>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="postFilter">Noise floor polish</label>
+              <output id="postFilterOut" for="postFilter">75%</output>
+            </div>
+            <input id="postFilter" class="range" type="range" min="0" max="100" step="5" value="75">
+            <div class="range-scale" aria-hidden="true"><span>0% · raw</span><span>100% · deepest</span></div>
+          </div>
+          <p id="postFilterNotice" class="adv-help">Perceptual post-filter tightens fan hiss and music beds without dulling speech.</p>
+        </div>
+
+        <div class="card adv-card">
+          <div class="section-head">
+            <span class="section-title">Voice tone</span>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="lowCut">Low cut</label>
+              <output id="lowCutOut" for="lowCut">80 Hz</output>
+            </div>
+            <input id="lowCut" class="range" type="range" min="40" max="240" step="5" value="80">
+            <div class="range-scale" aria-hidden="true"><span>40 Hz · warm</span><span>240 Hz · less rumble</span></div>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="clarity">Clarity</label>
+              <output id="clarityOut" for="clarity">2.5 dB</output>
+            </div>
+            <input id="clarity" class="range" type="range" min="0" max="8" step="0.5" value="2.5">
+            <div class="range-scale" aria-hidden="true"><span>0 dB · natural</span><span>8 dB · forward</span></div>
+          </div>
+        </div>
+
+        <div class="card adv-card">
+          <div class="section-head">
+            <span class="section-title">Second-pass cleanup</span>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="cleanupAmount">Cleanup blend</label>
+              <output id="cleanupAmountOut" for="cleanupAmount">100%</output>
+            </div>
+            <input id="cleanupAmount" class="range" type="range" min="0" max="100" step="5" value="100">
+            <div class="range-scale" aria-hidden="true"><span>0% · primary only</span><span>100% · full GTCRN</span></div>
+          </div>
+          <p id="cleanupNotice" class="adv-help">Blends the GTCRN second pass over the primary AI isolator.</p>
+        </div>
+
+        <div class="card adv-card">
+          <div class="section-head">
+            <span class="section-title">Click guard</span>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="cgSensitivity">Detection threshold</label>
+              <output id="cgSensitivityOut" for="cgSensitivity">3.5×</output>
+            </div>
+            <input id="cgSensitivity" class="range" type="range" min="2.8" max="5" step="0.1" value="3.5">
+            <div class="range-scale" aria-hidden="true"><span>2.8× · catches more</span><span>5.0× · big spikes</span></div>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="cgStrength">Ducking strength</label>
+              <output id="cgStrengthOut" for="cgStrength">100% · 26 dB</output>
+            </div>
+            <input id="cgStrength" class="range" type="range" min="0" max="150" step="5" value="100">
+            <div class="range-scale" aria-hidden="true"><span>0% · none</span><span>150% · 36 dB</span></div>
+          </div>
+          <p id="clickNotice" class="adv-help">Lower threshold catches softer ticks; lower strength keeps sharp consonants.</p>
+        </div>
+
+        <div class="card adv-card">
+          <div class="section-head">
+            <span class="section-title">Residual gate</span>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="gateStrength">Gate strength</label>
+              <output id="gateStrengthOut" for="gateStrength">0%</output>
+            </div>
+            <input id="gateStrength" class="range" type="range" min="0" max="100" step="5" value="0">
+            <div class="range-scale" aria-hidden="true"><span>0% · off</span><span>100% · up to 24 dB</span></div>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="gateThreshold">Threshold</label>
+              <output id="gateThresholdOut" for="gateThreshold">−55 dB</output>
+            </div>
+            <input id="gateThreshold" class="range" type="range" min="-75" max="-30" step="1" value="-55">
+            <div class="range-scale" aria-hidden="true"><span>−75 dB · quiet only</span><span>−30 dB · aggressive</span></div>
+          </div>
+          <p id="gateSummary" class="adv-help">Off. Raise Gate strength to push down quiet room tone in pauses.</p>
+        </div>
+      </div>
+    </section>
 
     <footer class="footer">
       <span class="privacy">

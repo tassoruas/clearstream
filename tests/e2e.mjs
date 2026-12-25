@@ -412,21 +412,20 @@ async function main() {
     assert(stored?.clickGuard === true, 'Click guard toggle did not turn back on');
     assert(eng?.clickGuard === true, 'Click guard toggle did not reach the engine on re-enable');
 
-    // Advanced tuning page: opened from the popup's Advanced button; every
-    // control must persist to storage and reach the running engine.
-    const pagesBefore = new Set(await browser.pages());
+    // Extra cleanup was turned off earlier; turn it back on before opening Advanced
+    // so the 60% cleanup blend reaches the dry/cleanup paths.
+    await popup.click('#cleanup');
+    await sleep(250);
+
+    // In-popup Advanced tuning view: must stay inside the popup (no new tab)
+    // and every control must persist to storage and reach the running engine.
+    const pagesBeforeCount = (await browser.pages()).length;
     await popup.click('#advancedBtn');
-    let optionsPage = null;
-    for (let i = 0; i < 40 && !optionsPage; i++) {
-      await sleep(150);
-      optionsPage = (await browser.pages()).find((p) => p.url().includes('/options.html') && !pagesBefore.has(p));
-    }
-    assert(optionsPage, 'Advanced button did not open options.html');
-    const optionsErrors = [];
-    optionsPage.on('pageerror', (err) => optionsErrors.push(err.message));
-    await optionsPage.waitForFunction(() => document.getElementById('lowCut') && document.getElementById('removalOut')?.textContent.includes('%'), { timeout: 6000 });
-    await sleep(400);
-    const advInit = await optionsPage.evaluate(() => ({
+    await popup.waitForFunction(() => !document.getElementById('advancedView').hidden && document.getElementById('mainView').hidden, { timeout: 4000 });
+    await sleep(200);
+    assert((await browser.pages()).length === pagesBeforeCount, 'Advanced button should stay inside the popup, not open a new tab');
+    const advInit = await popup.evaluate(() => ({
+      height: document.querySelector('.app').getBoundingClientRect().height,
       aiModel: document.querySelector('.ai-model[aria-checked="true"]')?.dataset.aiModel,
       postFilter: document.getElementById('postFilter').value,
       lowCut: document.getElementById('lowCut').value,
@@ -438,34 +437,31 @@ async function main() {
       gateStrength: document.getElementById('gateStrength').value,
       gateThreshold: document.getElementById('gateThreshold').value,
       gateDisabled: document.getElementById('gateThreshold').disabled,
-      presets: [...document.querySelectorAll('.preset:not(.ai-model)')].map((b) => b.getAttribute('aria-checked')),
     }));
-    log('options page initial:', JSON.stringify(advInit));
-    assert(advInit.aiModel === 'studio' && advInit.postFilter === '75', 'options page did not render Studio AI defaults');
-    assert(advInit.lowCut === '80' && advInit.lowCutOut === '80 Hz', 'options page did not render default low cut');
-    assert(advInit.clarity === '2.5', 'options page did not render default clarity');
+    log('in-popup advanced initial:', JSON.stringify(advInit));
+    assert(advInit.height <= 600, `in-popup advanced view is ${advInit.height}px tall; Chrome popups cap at 600px`);
+    assert(advInit.aiModel === 'studio' && advInit.postFilter === '75', 'advanced view did not render Studio AI defaults');
+    assert(advInit.lowCut === '80' && advInit.lowCutOut === '80 Hz', 'advanced view did not render default low cut');
+    assert(advInit.clarity === '2.5', 'advanced view did not render default clarity');
     assert(advInit.gateStrength === '0' && advInit.gateDisabled === true, 'gate threshold should be disabled while gate strength is 0');
 
-    const setOptionRange = async (id, value) => {
-      await optionsPage.evaluate(({ id, value }) => {
+    const setAdvRange = async (id, value) => {
+      await popup.evaluate(({ id, value }) => {
         const el = document.getElementById(id);
         el.value = String(value);
         el.dispatchEvent(new Event('input', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
       }, { id, value });
-      await sleep(220);
+      await sleep(180);
     };
-    await setOptionRange('postFilter', 50);
-    await setOptionRange('lowCut', 160);
-    await setOptionRange('clarity', 4.5);
-    await setOptionRange('cleanupAmount', 60);
-    await setOptionRange('cgSensitivity', 3);
-    await setOptionRange('cgStrength', 130);
-    await setOptionRange('gateThreshold', -50);
-    await setOptionRange('gateStrength', 40);
-    // Extra cleanup was turned off earlier in the popup flow; switch it on here
-    // so the 60% blend reaches the dry/cleanup paths.
-    await optionsPage.click('#cleanup');
+    await setAdvRange('postFilter', 50);
+    await setAdvRange('lowCut', 160);
+    await setAdvRange('clarity', 4.5);
+    await setAdvRange('cleanupAmount', 60);
+    await setAdvRange('cgSensitivity', 3);
+    await setAdvRange('cgStrength', 130);
+    await setAdvRange('gateThreshold', -50);
+    await setAdvRange('gateStrength', 40);
     await sleep(300);
 
     stored = await storageSettings();
@@ -485,19 +481,19 @@ async function main() {
         gateStrength: eng.gateStrength, gateThresholdDb: eng.gateThresholdDb,
       },
     }));
-    assert(stored?.aiModel === 'studio' && stored?.postFilter === 50, 'options Studio AI / postFilter did not persist');
+    assert(stored?.aiModel === 'studio' && stored?.postFilter === 50, 'Studio AI / postFilter did not persist');
     assert(eng?.aiModel === 'studio' && eng?.activeAiModel === 'studio' && eng?.postFilter === 50, 'Studio AI / postFilter did not reach the engine');
-    assert(stored?.lowCutHz === 160 && stored?.clarityDb === 4.5, 'options low cut / clarity did not persist');
-    assert(stored?.cleanup === true && stored?.cleanupAmount === 60 && stored?.clickGuardSensitivity === 3 && stored?.clickGuardStrength === 130, 'options cleanup / click guard values did not persist');
-    assert(stored?.gateStrength === 40 && stored?.gateThresholdDb === -50, 'options gate values did not persist');
+    assert(stored?.lowCutHz === 160 && stored?.clarityDb === 4.5, 'low cut / clarity did not persist');
+    assert(stored?.cleanup === true && stored?.cleanupAmount === 60 && stored?.clickGuardSensitivity === 3 && stored?.clickGuardStrength === 130, 'cleanup / click guard values did not persist');
+    assert(stored?.gateStrength === 40 && stored?.gateThresholdDb === -50, 'gate values did not persist');
     assert(eng?.lowCutHz === 160 && Math.abs(eng.highpassHz - 160) < 2, 'low cut did not reach the engine high-pass');
     assert(eng?.clarityDb === 4.5 && Math.abs(eng.presenceGain - 4.5) < 0.2, 'clarity did not reach the presence EQ');
     assert(eng?.cleanupAmount === 60 && Math.abs(eng.cleanupGain - 0.6) < 0.03 && Math.abs(eng.dryGain - 0.4) < 0.03, 'cleanup blend did not reach the dry/cleanup paths');
     assert(eng?.clickGuardSensitivity === 3 && eng?.clickGuardStrength === 130 && Math.abs(eng.clickGuardDepthDb - 33.8) < 0.2, 'click guard sensitivity/strength did not reach the engine');
     assert(eng?.gateStrength === 40 && eng?.gateThresholdDb === -50, 'gate settings did not reach the engine');
 
-    // Live hot-swap Studio AI -> Lite AI while filtering is running.
-    await optionsPage.click('.ai-model[data-ai-model="lite"]');
+    // Live hot-swap Studio AI -> Lite AI inside the popup while filtering is running.
+    await popup.click('.ai-model[data-ai-model="lite"]');
     const swapDeadline = Date.now() + 8000;
     while (Date.now() < swapDeadline) {
       await sleep(200);
@@ -505,10 +501,11 @@ async function main() {
       if (eng?.activeAiModel === 'lite') break;
     }
     assert(eng?.aiModel === 'lite' && eng?.activeAiModel === 'lite', `live hot-swap to Lite AI failed: ${JSON.stringify(eng)}`);
-    assert(optionsErrors.length === 0, `options page errors: ${optionsErrors.join(' | ')}`);
-    await optionsPage.close();
-    await popup.bringToFront();
-    await sleep(200);
+
+    // Return to main popup view via Back button.
+    await popup.click('#backBtn');
+    await popup.waitForFunction(() => document.getElementById('advancedView').hidden && !document.getElementById('mainView').hidden, { timeout: 4000 });
+    await sleep(150);
 
     await popup.click('#resetBtn');
     const resetDeadline = Date.now() + 8000;

@@ -501,6 +501,10 @@ button, input { font-family: inherit; }
   gap: 6px;
 }
 
+.presets.two-up {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 .preset {
   position: relative;
   display: flex;
@@ -610,6 +614,7 @@ button, input { font-family: inherit; }
 }
 
 .range:active::-webkit-slider-thumb { transform: scale(1.02); }
+.range:disabled { cursor: not-allowed; opacity: 0.42; }
 
 .range-scale {
   display: flex;
@@ -703,6 +708,99 @@ button, input { font-family: inherit; }
   color: #8cc0ff;
 }
 .others .text-btn:hover { color: #c2dfff; background: none; }
+
+/* In-popup views & Advanced tuning panel */
+
+.view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.adv-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.adv-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px 4px 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #cfe0f2;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.back-btn:hover {
+  color: #8cf7dc;
+  border-color: rgba(76, 231, 189, 0.35);
+  background: rgba(76, 231, 189, 0.08);
+}
+
+.back-btn svg { width: 13px; height: 13px; }
+
+.adv-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: #edf4fb;
+}
+
+.adv-bar .text-btn { margin-left: auto; }
+
+.adv-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 454px;
+  overflow-y: auto;
+  padding-right: 3px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(147, 163, 182, 0.32) transparent;
+}
+
+.adv-scroll::-webkit-scrollbar { width: 5px; }
+.adv-scroll::-webkit-scrollbar-track { background: transparent; }
+.adv-scroll::-webkit-scrollbar-thumb {
+  background: rgba(147, 163, 182, 0.28);
+  border-radius: 999px;
+}
+.adv-scroll::-webkit-scrollbar-thumb:hover { background: rgba(76, 231, 189, 0.45); }
+
+.adv-card {
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.adv-out {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #74eed0;
+}
+
+.adv-help {
+  margin: 0;
+  font-size: 10px;
+  line-height: 1.38;
+  color: #8596aa;
+}
 
 /* Footer */
 
