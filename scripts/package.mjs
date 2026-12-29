@@ -22,8 +22,11 @@ const INCLUDE = [
   'offscreen.html',
   'offscreen.js',
   'audio-engine.js',
+  'auto-tuner.js',
   'click-guard-worklet.js',
   'residual-gate-worklet.js',
+  'de-esser-worklet.js',
+  'auto-leveler-worklet.js',
   'settings.js',
   'popup.html',
   'popup.css',
@@ -70,7 +73,7 @@ try {
   fs.rmSync(ZIP, { force: true });
   if (process.platform === 'win32') {
     execFileSync('powershell.exe', ['-NoProfile', '-Command',
-      "Compress-Archive -Path (Join-Path $env:CS_STAGE '*') -DestinationPath $env:CS_ZIP -Force"],
+      "$ProgressPreference = 'SilentlyContinue'; Compress-Archive -Path (Join-Path $env:CS_STAGE '*') -DestinationPath $env:CS_ZIP -Force"],
       { env: { ...process.env, CS_STAGE: STAGE_APP, CS_ZIP: ZIP }, stdio: 'pipe' });
   } else {
     execFileSync('zip', ['-qr', ZIP, '.'], { cwd: STAGE_APP, stdio: 'pipe' });
@@ -85,7 +88,7 @@ fs.rmSync(verify, { recursive: true, force: true });
 fs.mkdirSync(verify, { recursive: true });
 if (process.platform === 'win32') {
   execFileSync('powershell.exe', ['-NoProfile', '-Command',
-    "Expand-Archive -Path $env:CS_ZIP -DestinationPath $env:CS_VERIFY -Force"],
+    "$ProgressPreference = 'SilentlyContinue'; Expand-Archive -Path $env:CS_ZIP -DestinationPath $env:CS_VERIFY -Force"],
     { env: { ...process.env, CS_ZIP: ZIP, CS_VERIFY: verify }, stdio: 'pipe' });
 } else {
   execFileSync('unzip', ['-q', ZIP, '-d', verify], { stdio: 'pipe' });

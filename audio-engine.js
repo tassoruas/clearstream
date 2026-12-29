@@ -1,27 +1,37 @@
 // Real-time speech/noise filter graph, hosted in the hidden offscreen document.
 //
-//   stereo tab audio ─▶ mono downmix ─▶ low-cut high-pass (80 Hz default, 40–240 Hz)
-//     ─▶ Primary Neural Isolator (48 kHz):
+//   stereo tab audio ─▶ low-cut high-pass (80 Hz default, 40–240 Hz)
+//     ─▶ Primary Neural Isolator (48 kHz, Mid/Side):
 //          • Studio AI (default): DPDFNet-2 48 kHz HR (Dual-Path RNN + DeepFilterNet2)
-//            with 4-hop phase-aligned perceptual spectral post-filter & wet/dry blend
-//          • Lite AI (optional): FastEnhancer_S (ultra-light 48 kHz WASM)
+//            with 4-hop phase-aligned perceptual spectral post-filter & stereo dry-mix
+//          • Lite AI (optional): FastEnhancer_S (ultra-light 48 kHz WASM) + stereo dry-mix
 //     ─┬─▶ dry path ───────────────────────────────────────────────┐
 //      └─▶ GTCRN second speech pass (optional extra cleanup) ─────┴─▶ afterIsolation
-//     ─▶ click guard (look-ahead transient ducker, optional) ─▶ residual gate (optional)
-//     ─▶ presence EQ ─▶ gentle compressor ─▶ voice boost ─▶ limiter ─▶ safety ceiling ─▶ fade in/out ─▶ speakers
+//     ─▶ click guard (stereo-linked look-ahead ducker) ─▶ residual gate (optional)
+//     ─▶ warmth EQ ─▶ presence EQ ─▶ dynamic de-esser ─▶ gentle compressor ─▶ voice boost ─▶ limiter ─▶ safety ceiling ─▶ fade in/out ─▶ speakers
 //
 // The primary isolator runs in a dedicated Web Worker over SharedArrayBuffer ring
-// buffers, bridged by ring-buffer-audio-processor.js. The speech path is deliberately
-// mono so both ears stay phase-coherent without stereo warble. Switching between Studio AI
-// and Lite AI hot-swaps the primary worker with a short fade without dropping tab capture.
+// buffers, bridged by ring-buffer-audio-processor.js. The isolated speech path is
+// mono (Mid) so both ears stay phase-coherent without stereo warble, while the dry
+// ambience below 100% Music removal can preserve the original stereo Side channel.
 
 import { normalizeSettings } from './settings.js';
+import { bandDb, hasEnoughAcousticData, recommendTuning } from './auto-tuner.js';
 
 const SAMPLE_RATE = 48000;
 const CHANNELS = 2;
 const FE_HOP = 512;
 const DPDF_HOP = 480; // 10 ms at 48 kHz
-const PREFILL_FRAMES = Math.round(0.048 * SAMPLE_RATE); // 48 ms jitter cushion
+const PREFILL_STANDARD_MS = 48;
+const PREFILL_LOW_LATENCY_MS = 24;
+const GTCRN_SIDE_DELAY_SEC = 0.032; // matches GTCRN 48 kHz framing + STFT overlap
+const prefillFramesFor = (lowLatency) => Math.round(((lowLatency ? PREFILL_LOW_LATENCY_MS : PREFILL_STANDARD_MS) / 1000) * SAMPLE_RATE);
+const bypassDelayFor = (settings) => {
+  const prefill = (settings.lowLatency ? PREFILL_LOW_LATENCY_MS : PREFILL_STANDARD_MS) / 1000;
+  const model = settings.aiModel === 'lite' ? FE_HOP / SAMPLE_RATE : (5 * DPDF_HOP) / SAMPLE_RATE;
+  const gtcrn = settings.cleanup && settings.cleanupAmount > 0 ? GTCRN_SIDE_DELAY_SEC * 0.5 : 0;
+  return Math.min(0.45, prefill + model + gtcrn + 0.004);
+};
 const CLEANUP_MAKEUP_STUDIO = 1.05; // +0.4 dB: DPDFNet-2 → GTCRN preserves voice level closely
 const CLEANUP_MAKEUP_LITE = 1.19; // +1.5 dB: offsets the voice level GTCRN removes after FastEnhancer
 const CLICK_GUARD_MAKEUP = 1.0;
@@ -37,6 +47,8 @@ const URLS = {
   gtcrnWorklet: here('./vendor/gtcrn/gtcrn-worklet.js'),
   clickGuardWorklet: here('./click-guard-worklet.js'),
   gateWorklet: here('./residual-gate-worklet.js'),
+  deEsserWorklet: here('./de-esser-worklet.js'),
+  autoLevelerWorklet: here('./auto-leveler-worklet.js'),
   // Studio AI (DPDFNet-2 48 kHz HR via ONNX Runtime Web WASM SIMD)
   dpdfWorker: here('./vendor/dpdfnet/dpdfnet-worker.js'),
   dpdfModel: here('./vendor/dpdfnet/dpdfnet2_48khz_hr.onnx'),
@@ -82,9 +94,10 @@ function waitForProcessor(node, label, timeoutMs = 8000) {
   });
 }
 
-async function startPrimaryIsolator(ctx, settings, onFatal) {
+async function startPrimaryIsolator(ctx, settings, onFatal, onPerf) {
   const isStudio = settings.aiModel !== 'lite';
   const hop = isStudio ? DPDF_HOP : FE_HOP;
+  const prefillFrames = prefillFramesFor(settings.lowLatency);
   const label = isStudio ? 'Studio AI (DPDFNet-2)' : 'Lite AI (FastEnhancer)';
   const rawSab = new SharedArrayBuffer(RING_BYTES);
   const denoisedSab = new SharedArrayBuffer(RING_BYTES);
@@ -100,7 +113,7 @@ async function startPrimaryIsolator(ctx, settings, onFatal) {
       rawSab,
       denoisedSab,
       notifyThreshold: hop * CHANNELS,
-      prefillFloats: PREFILL_FRAMES * CHANNELS,
+      prefillFloats: prefillFrames * CHANNELS,
     },
   });
   await waitForProcessor(ring, `${label} audio processor`);
@@ -124,6 +137,8 @@ async function startPrimaryIsolator(ctx, settings, onFatal) {
               initStateUrl: URLS.dpdfInitState,
               suppressionLevel: settings.removal,
               postFilter: settings.postFilter,
+              deReverb: settings.deReverb,
+              stereoAmbience: settings.stereoAmbience,
             });
           } else {
             worker.postMessage({
@@ -132,6 +147,7 @@ async function startPrimaryIsolator(ctx, settings, onFatal) {
               denoisedSab,
               modelUrl: URLS.feModel,
               suppressionLevel: settings.removal,
+              stereoAmbience: settings.stereoAmbience,
             });
           }
         } else if (data.type === 'SETUP_AWP') {
@@ -156,6 +172,7 @@ async function startPrimaryIsolator(ctx, settings, onFatal) {
 
   const handle = {
     aiModel: isStudio ? 'studio' : 'lite',
+    lowLatency: !!settings.lowLatency,
     ring,
     worker,
     rawSab,
@@ -163,8 +180,17 @@ async function startPrimaryIsolator(ctx, settings, onFatal) {
     alive: true,
   };
   worker.onmessage = (event) => {
-    if (handle.alive && event.data?.type === 'ERROR') {
+    if (!handle.alive) return;
+    if (event.data?.type === 'ERROR') {
       onFatal?.(new Error(event.data.error || `${label} error`));
+    } else if (event.data?.type === 'PERF') {
+      onPerf?.({ avgMs: event.data.avgMs, budgetMs: event.data.budgetMs });
+    }
+  };
+  ring.port.onmessage = (event) => {
+    if (!handle.alive) return;
+    if (event.data?.type === 'PERF') {
+      onPerf?.({ underruns: event.data.underruns });
     }
   };
   worker.onerror = (event) => {
@@ -187,12 +213,17 @@ function stopPrimaryIsolator(iso) {
 
 async function buildCleanupChain(ctx) {
   const wasmBinary = await fetchBytes(URLS.gtcrnWasm);
-  const splitter = ctx.createChannelSplitter(CHANNELS);
+  const monoIn = new GainNode(ctx, {
+    channelCount: 1,
+    channelCountMode: 'explicit',
+    channelInterpretation: 'speakers',
+  });
   const merger = ctx.createChannelMerger(CHANNELS);
 
-  // The speech path is dual-mono, so one GTCRN instance handles mono and its
-  // output is copied to both ears. The processor initialises asynchronously and
-  // emits silence until ready (no PROCESSOR_READY handshake in this worklet).
+  // Feed Mid = 0.5*(L+R) into one GTCRN instance and copy its mono speech
+  // output to both ears. In parallel, extract the stereo dry Side = 0.5*(L-R),
+  // delay-match GTCRN's 32 ms latency, and re-inject (+S, -S) so stereo dry
+  // ambience stays intact even when Extra cleanup is enabled below 100% removal.
   const node = new AudioWorkletNode(ctx, '@sapphi-red/web-noise-suppressor/gtcrn', {
     numberOfInputs: 1,
     numberOfOutputs: 1,
@@ -202,21 +233,45 @@ async function buildCleanupChain(ctx) {
     outputChannelCount: [1],
     processorOptions: { maxChannels: 1, wasmBinary },
   });
-  splitter.connect(node, 0, 0);
+  monoIn.connect(node);
   node.connect(merger, 0, 0);
   node.connect(merger, 0, 1);
 
-  return { splitter, merger, nodes: [node] };
+  const sideSplitter = ctx.createChannelSplitter(CHANNELS);
+  const sideL = new GainNode(ctx, { gain: 0.5 });
+  const sideR = new GainNode(ctx, { gain: -0.5 });
+  const sideSum = new GainNode(ctx);
+  const sideDelay = new DelayNode(ctx, { maxDelayTime: 0.1, delayTime: GTCRN_SIDE_DELAY_SEC });
+  const sideInv = new GainNode(ctx, { gain: -1 });
+  const sideMerger = ctx.createChannelMerger(CHANNELS);
+
+  sideSplitter.connect(sideL, 0);
+  sideSplitter.connect(sideR, 1);
+  sideL.connect(sideSum);
+  sideR.connect(sideSum);
+  sideSum.connect(sideDelay);
+  sideDelay.connect(sideMerger, 0, 0);
+  sideDelay.connect(sideInv);
+  sideInv.connect(sideMerger, 0, 1);
+
+  return {
+    monoIn,
+    merger,
+    sideSplitter,
+    sideMerger,
+    sideNodes: [sideSplitter, sideL, sideR, sideSum, sideDelay, sideInv, sideMerger],
+    nodes: [node],
+  };
 }
 
-async function buildClickGuard(ctx, settings, fatal) {
+async function buildClickGuard(ctx, settings, fatal, onTelemetry) {
   const node = new AudioWorkletNode(ctx, 'click-guard-processor', {
     numberOfInputs: 1,
     numberOfOutputs: 1,
-    channelCount: 1,
+    channelCount: CHANNELS,
     channelCountMode: 'explicit',
     channelInterpretation: 'speakers',
-    outputChannelCount: [1],
+    outputChannelCount: [CHANNELS],
     processorOptions: {
       enabled: settings.clickGuard,
       ratio: settings.clickGuardSensitivity,
@@ -224,25 +279,71 @@ async function buildClickGuard(ctx, settings, fatal) {
     },
   });
   await waitForProcessor(node, 'Click guard');
+  node.port.onmessage = (event) => {
+    if (event.data?.type === 'TELEMETRY') onTelemetry?.(event.data.reductionDb || 0);
+  };
   node.onprocessorerror = (event) => fatal(new Error(event?.message || 'Click guard processor crashed'));
   return node;
 }
 
-async function buildResidualGate(ctx, settings, fatal) {
+async function buildResidualGate(ctx, settings, fatal, onTelemetry) {
   const node = new AudioWorkletNode(ctx, 'residual-gate-processor', {
     numberOfInputs: 1,
     numberOfOutputs: 1,
-    channelCount: 1,
+    channelCount: CHANNELS,
     channelCountMode: 'explicit',
     channelInterpretation: 'speakers',
-    outputChannelCount: [1],
+    outputChannelCount: [CHANNELS],
     processorOptions: {
       strength: settings.gateStrength,
       thresholdDb: settings.gateThresholdDb,
     },
   });
   await waitForProcessor(node, 'Residual gate');
+  node.port.onmessage = (event) => {
+    if (event.data?.type === 'TELEMETRY') onTelemetry?.(event.data.reductionDb || 0);
+  };
   node.onprocessorerror = (event) => fatal(new Error(event?.message || 'Residual gate processor crashed'));
+  return node;
+}
+
+async function buildDeEsser(ctx, settings, fatal, onTelemetry) {
+  const node = new AudioWorkletNode(ctx, 'de-esser-processor', {
+    numberOfInputs: 1,
+    numberOfOutputs: 1,
+    channelCount: CHANNELS,
+    channelCountMode: 'explicit',
+    channelInterpretation: 'speakers',
+    outputChannelCount: [CHANNELS],
+    processorOptions: {
+      amount: settings.deEsser,
+    },
+  });
+  await waitForProcessor(node, 'De-esser');
+  node.port.onmessage = (event) => {
+    if (event.data?.type === 'TELEMETRY') onTelemetry?.(event.data.reductionDb || 0);
+  };
+  node.onprocessorerror = (event) => fatal(new Error(event?.message || 'De-esser processor crashed'));
+  return node;
+}
+
+async function buildAutoLeveler(ctx, settings, fatal, onTelemetry) {
+  const node = new AudioWorkletNode(ctx, 'auto-leveler-processor', {
+    numberOfInputs: 1,
+    numberOfOutputs: 1,
+    channelCount: CHANNELS,
+    channelCountMode: 'explicit',
+    channelInterpretation: 'speakers',
+    outputChannelCount: [CHANNELS],
+    processorOptions: {
+      enabled: settings.autoLevel,
+    },
+  });
+  await waitForProcessor(node, 'Auto-leveler');
+  node.port.onmessage = (event) => {
+    if (event.data?.type === 'TELEMETRY') onTelemetry?.(event.data.gainDb || 0);
+  };
+  node.onprocessorerror = (event) => fatal(new Error(event?.message || 'Auto-leveler processor crashed'));
   return node;
 }
 
@@ -270,12 +371,14 @@ export async function createEngine(ctx, initialSettings = {}, { onFatal } = {}) 
     ctx.audioWorklet.addModule(URLS.gtcrnWorklet),
     ctx.audioWorklet.addModule(URLS.clickGuardWorklet),
     ctx.audioWorklet.addModule(URLS.gateWorklet),
+    ctx.audioWorklet.addModule(URLS.deEsserWorklet),
+    ctx.audioWorklet.addModule(URLS.autoLevelerWorklet),
   ]);
 
-  // Input and tone-shaping nodes. A 1-channel explicit GainNode down-mixes the
-  // captured stereo tab (speakers rule: 0.5·L + 0.5·R) before the enhancer.
+  // Keep captured tab audio in explicit stereo so the primary worker can isolate
+  // mono Mid speech while preserving the stereo Side channel on the dry mix.
   const input = new GainNode(ctx, {
-    channelCount: 1,
+    channelCount: CHANNELS,
     channelCountMode: 'explicit',
     channelInterpretation: 'speakers',
   });
@@ -285,8 +388,15 @@ export async function createEngine(ctx, initialSettings = {}, { onFatal } = {}) 
   const cleanupMix = settings.cleanup ? settings.cleanupAmount / 100 : 0;
   const dryPath = new GainNode(ctx, { gain: 1 - cleanupMix });
   const cleanupPath = new GainNode(ctx, { gain: cleanupMix });
+  const cleanupSidePath = new GainNode(ctx, { gain: cleanupMix });
   const cleanupMakeup = new GainNode(ctx, { gain: cleanupMakeupFor(settings.aiModel, cleanupMix) });
   const clickGuardMakeup = new GainNode(ctx, { gain: settings.clickGuard ? CLICK_GUARD_MAKEUP : 1 });
+  const warmth = new BiquadFilterNode(ctx, {
+    type: 'peaking',
+    frequency: 180,
+    Q: 0.75,
+    gain: settings.warmthDb,
+  });
   const presence = new BiquadFilterNode(ctx, {
     type: 'peaking',
     frequency: 3000,
@@ -318,7 +428,11 @@ export async function createEngine(ctx, initialSettings = {}, { onFatal } = {}) 
     safetyCurve[i] = Math.sign(x) * y;
   }
   safety.curve = safetyCurve;
+  const processedPath = new GainNode(ctx, { gain: 1 });
+  const bypassDelay = new DelayNode(ctx, { maxDelayTime: 0.5, delayTime: bypassDelayFor(settings) });
+  const bypassPath = new GainNode(ctx, { gain: 0 });
   const output = new GainNode(ctx, { gain: 0 });
+  let bypassed = false;
 
   const preMeter = new AnalyserNode(ctx, { fftSize: 2048 });
   const postMeter = new AnalyserNode(ctx, { fftSize: 2048 });
@@ -332,15 +446,53 @@ export async function createEngine(ctx, initialSettings = {}, { onFatal } = {}) 
     onFatal?.(err);
   };
 
+  // Live worklet + worker telemetry with visual peak-hold for fast transients.
+  let clickDuckDb = 0;
+  let clickDuckAt = 0;
+  let gateCutDb = 0;
+  let deEssCutDb = 0;
+  let deEssAt = 0;
+  let agcGainDb = 0;
+  const perf = { avgMs: 0, budgetMs: 10, underruns: 0 };
+  const onPerf = (patch) => {
+    if (Number.isFinite(patch?.avgMs)) perf.avgMs = patch.avgMs;
+    if (Number.isFinite(patch?.budgetMs)) perf.budgetMs = patch.budgetMs;
+    if (Number.isFinite(patch?.underruns)) perf.underruns = patch.underruns;
+  };
+
   let primary;
   let rn;
   let clickGuardNode;
   let gateNode;
+  let deEsserNode;
+  let autoLevelerNode;
   try {
-    primary = await startPrimaryIsolator(ctx, settings, fatal);
+    primary = await startPrimaryIsolator(ctx, settings, fatal, onPerf);
     rn = await buildCleanupChain(ctx);
-    clickGuardNode = await buildClickGuard(ctx, settings, fatal);
-    gateNode = await buildResidualGate(ctx, settings, fatal);
+    clickGuardNode = await buildClickGuard(ctx, settings, fatal, (db) => {
+      const now = performance.now();
+      if (db > 0.25) {
+        if (db >= clickDuckDb || now - clickDuckAt > 420) clickDuckDb = db;
+        clickDuckAt = now;
+      } else if (now - clickDuckAt > 420) {
+        clickDuckDb = 0;
+      }
+    });
+    gateNode = await buildResidualGate(ctx, settings, fatal, (db) => {
+      gateCutDb = db > 0.25 ? db : 0;
+    });
+    deEsserNode = await buildDeEsser(ctx, settings, fatal, (db) => {
+      const now = performance.now();
+      if (db > 0.25) {
+        if (db >= deEssCutDb || now - deEssAt > 350) deEssCutDb = db;
+        deEssAt = now;
+      } else if (now - deEssAt > 350) {
+        deEssCutDb = 0;
+      }
+    });
+    autoLevelerNode = await buildAutoLeveler(ctx, settings, fatal, (db) => {
+      agcGainDb = Math.abs(db) >= 0.3 ? db : 0;
+    });
   } catch (err) {
     stopPrimaryIsolator(primary);
     for (const node of rn?.nodes || []) {
@@ -348,6 +500,8 @@ export async function createEngine(ctx, initialSettings = {}, { onFatal } = {}) 
     }
     try { clickGuardNode?.disconnect(); } catch {}
     try { gateNode?.disconnect(); } catch {}
+    try { deEsserNode?.disconnect(); } catch {}
+    try { autoLevelerNode?.disconnect(); } catch {}
     throw err;
   }
   for (const node of rn.nodes) {
@@ -363,9 +517,25 @@ export async function createEngine(ctx, initialSettings = {}, { onFatal } = {}) 
   input.connect(highpass);
   wirePrimary(primary);
   swapGate.connect(dryPath).connect(afterIsolation);
-  swapGate.connect(rn.splitter);
+  swapGate.connect(rn.monoIn);
+  swapGate.connect(rn.sideSplitter);
   rn.merger.connect(cleanupPath).connect(cleanupMakeup).connect(afterIsolation);
-  afterIsolation.connect(clickGuardNode).connect(clickGuardMakeup).connect(gateNode).connect(presence).connect(leveler).connect(boost).connect(limiter).connect(safety).connect(output);
+  rn.sideMerger.connect(cleanupSidePath).connect(afterIsolation);
+  afterIsolation
+    .connect(clickGuardNode)
+    .connect(clickGuardMakeup)
+    .connect(gateNode)
+    .connect(warmth)
+    .connect(presence)
+    .connect(deEsserNode)
+    .connect(autoLevelerNode)
+    .connect(leveler)
+    .connect(boost)
+    .connect(limiter)
+    .connect(safety)
+    .connect(processedPath)
+    .connect(output);
+  input.connect(bypassDelay).connect(bypassPath).connect(output);
   output.connect(ctx.destination);
 
   input.connect(preMeter);
@@ -375,13 +545,24 @@ export async function createEngine(ctx, initialSettings = {}, { onFatal } = {}) 
   meterSink.connect(ctx.destination);
 
   const meterBuffer = new Float32Array(2048);
+  const preFreqBuffer = new Float32Array(preMeter.frequencyBinCount);
+  const postFreqBuffer = new Float32Array(postMeter.frequencyBinCount);
+  let activeTuneCancel = null;
 
-  // Hot-swap primary AI engine ('studio' <-> 'lite') without dropping tab capture.
+  // Hot-swap primary AI engine ('studio' <-> 'lite' or low-latency buffer change) without dropping tab capture.
   let swapToken = 0;
-  async function swapPrimaryModel(targetModel) {
+  async function swapPrimaryModel(targetModel, targetLowLatency = settings.lowLatency) {
     const token = ++swapToken;
     try {
-      const next = await startPrimaryIsolator(ctx, { ...settings, aiModel: targetModel }, fatal);
+      perf.avgMs = 0;
+      perf.underruns = 0;
+      perf.budgetMs = targetModel === 'lite' ? 10.67 : 10;
+      const next = await startPrimaryIsolator(
+        ctx,
+        { ...settings, aiModel: targetModel, lowLatency: targetLowLatency },
+        fatal,
+        onPerf,
+      );
       if (destroyed || token !== swapToken) {
         stopPrimaryIsolator(next);
         return;
@@ -402,8 +583,10 @@ export async function createEngine(ctx, initialSettings = {}, { onFatal } = {}) 
       wirePrimary(primary);
       // Sync latest live settings to the freshly booted worker.
       primary.worker.postMessage({ command: 'set_suppression_level', level: settings.removal });
+      primary.worker.postMessage({ command: 'set_stereo_ambience', enabled: settings.stereoAmbience });
       if (primary.aiModel === 'studio') {
         primary.worker.postMessage({ command: 'set_post_filter', postFilter: settings.postFilter });
+        primary.worker.postMessage({ command: 'set_de_reverb', deReverb: settings.deReverb });
       }
       stopPrimaryIsolator(prev);
       const t2 = ctx.currentTime;
@@ -413,6 +596,14 @@ export async function createEngine(ctx, initialSettings = {}, { onFatal } = {}) 
     } catch (err) {
       fatal(err);
     }
+  }
+
+  function setBypass(next) {
+    bypassed = !!next;
+    const t = ctx.currentTime;
+    processedPath.gain.setTargetAtTime(bypassed ? 0 : 1, t, 0.012);
+    bypassPath.gain.setTargetAtTime(bypassed ? 1 : 0, t, 0.012);
+    return bypassed;
   }
 
   function start() {
@@ -440,25 +631,35 @@ export async function createEngine(ctx, initialSettings = {}, { onFatal } = {}) 
 
   function update(partial) {
     const prevModel = settings.aiModel;
+    const prevLowLat = settings.lowLatency;
     settings = normalizeSettings({ ...settings, ...partial });
     const t = ctx.currentTime;
 
-    if (settings.aiModel !== prevModel && !destroyed) {
-      swapPrimaryModel(settings.aiModel);
+    if ((settings.aiModel !== prevModel || settings.lowLatency !== prevLowLat) && !destroyed) {
+      swapPrimaryModel(settings.aiModel, settings.lowLatency);
     } else if (primary?.alive) {
       primary.worker.postMessage({ command: 'set_suppression_level', level: settings.removal });
+      primary.worker.postMessage({ command: 'set_stereo_ambience', enabled: settings.stereoAmbience });
       if (primary.aiModel === 'studio') {
         primary.worker.postMessage({ command: 'set_post_filter', postFilter: settings.postFilter });
+        primary.worker.postMessage({ command: 'set_de_reverb', deReverb: settings.deReverb });
       }
     }
 
+    bypassDelay.delayTime.setTargetAtTime(bypassDelayFor(settings), t, 0.05);
     highpass.frequency.setTargetAtTime(settings.lowCutHz, t, 0.05);
+    warmth.gain.setTargetAtTime(settings.warmthDb, t, 0.05);
     presence.gain.setTargetAtTime(settings.clarityDb, t, 0.05);
+    deEsserNode.port.postMessage({ type: 'SET_PARAMS', amount: settings.deEsser });
+    if (settings.deEsser === 0) deEssCutDb = 0;
+    autoLevelerNode.port.postMessage({ type: 'SET_ENABLED', enabled: settings.autoLevel });
+    if (!settings.autoLevel) agcGainDb = 0;
     boost.gain.setTargetAtTime(settings.boost / 100, t, 0.05);
     // 30 ms cross-fades. Both paths stay connected; only their gains move.
     const mix = settings.cleanup ? settings.cleanupAmount / 100 : 0;
     dryPath.gain.setTargetAtTime(1 - mix, t, 0.03);
     cleanupPath.gain.setTargetAtTime(mix, t, 0.03);
+    cleanupSidePath.gain.setTargetAtTime(mix, t, 0.03);
     cleanupMakeup.gain.setTargetAtTime(cleanupMakeupFor(settings.aiModel, mix), t, 0.03);
     clickGuardNode.port.postMessage({
       type: 'SET_PARAMS',
@@ -466,20 +667,146 @@ export async function createEngine(ctx, initialSettings = {}, { onFatal } = {}) 
       depthDb: clickDepthDb(settings.clickGuardStrength),
     });
     clickGuardNode.port.postMessage({ type: 'SET_ENABLED', enabled: settings.clickGuard });
+    if (!settings.clickGuard) clickDuckDb = 0;
     clickGuardMakeup.gain.setTargetAtTime(settings.clickGuard ? CLICK_GUARD_MAKEUP : 1, t, 0.03);
     gateNode.port.postMessage({
       type: 'SET_PARAMS',
       strength: settings.gateStrength,
       thresholdDb: settings.gateThresholdDb,
     });
+    if (settings.gateStrength === 0) gateCutDb = 0;
     return settings;
   }
 
+  function perfSnapshot() {
+    const loadPct = perf.budgetMs > 0 ? Math.min(200, Math.round((perf.avgMs / perf.budgetMs) * 100)) : 0;
+    const activeModel = primary?.aiModel || settings.aiModel;
+    const overloaded = activeModel === 'studio' && (perf.underruns >= 3 || perf.avgMs > 8.5);
+    return {
+      avgMs: +perf.avgMs.toFixed(1),
+      budgetMs: perf.budgetMs,
+      loadPct,
+      underruns: perf.underruns,
+      overloaded,
+    };
+  }
+
   function levels() {
+    const now = performance.now();
+    const clickNow = settings.clickGuard && now - clickDuckAt <= 420 ? clickDuckDb : 0;
+    const gateNow = settings.gateStrength > 0 ? gateCutDb : 0;
+    const deEssNow = settings.deEsser > 0 && now - deEssAt <= 350 ? deEssCutDb : 0;
+    const agcNow = settings.autoLevel ? agcGainDb : 0;
     return {
       inDb: rmsDb(preMeter, meterBuffer),
       outDb: rmsDb(postMeter, meterBuffer),
+      clickDuckDb: +clickNow.toFixed(1),
+      gateCutDb: +gateNow.toFixed(1),
+      deEssCutDb: +deEssNow.toFixed(1),
+      agcGainDb: +agcNow.toFixed(1),
+      bypassed,
+      perf: perfSnapshot(),
     };
+  }
+
+  function sampleAcousticFrame() {
+    const inDb = rmsDb(preMeter, meterBuffer);
+    const outDb = rmsDb(postMeter, meterBuffer);
+    preMeter.getFloatFrequencyData(preFreqBuffer);
+    postMeter.getFloatFrequencyData(postFreqBuffer);
+    const now = performance.now();
+    const clickNow = settings.clickGuard && now - clickDuckAt <= 420 ? clickDuckDb : 0;
+    const agcNow = settings.autoLevel ? agcGainDb : 0;
+    return {
+      preDb: inDb,
+      postDb: outDb,
+      preSubDb: bandDb(preFreqBuffer, SAMPLE_RATE, preMeter.fftSize, 40, 140),
+      subDb: bandDb(postFreqBuffer, SAMPLE_RATE, postMeter.fftSize, 40, 140),
+      warmDb: bandDb(postFreqBuffer, SAMPLE_RATE, postMeter.fftSize, 140, 320),
+      midDb: bandDb(postFreqBuffer, SAMPLE_RATE, postMeter.fftSize, 320, 1600),
+      presDb: bandDb(postFreqBuffer, SAMPLE_RATE, postMeter.fftSize, 2000, 4200),
+      sibDb: bandDb(postFreqBuffer, SAMPLE_RATE, postMeter.fftSize, 5500, 9500),
+      clickDuckDb: clickNow,
+      agcGainDb: agcNow,
+      perfAvgMs: perf.avgMs,
+      perfUnderruns: perf.underruns,
+    };
+  }
+
+  function autoTune({ durationMs, adaptive = false, minMs = 3000, maxMs = 6500, probeClean = true } = {}) {
+    if (destroyed) return Promise.resolve({ ok: false, reason: 'stopped', message: 'Filtering is not running.' });
+    if (activeTuneCancel) activeTuneCancel();
+    if (bypassed) setBypass(false);
+
+    const useAdaptive = adaptive === true && !durationMs;
+    const targetMaxMs = useAdaptive
+      ? Math.max(2000, Math.min(8000, Number(maxMs) || 6500))
+      : Math.max(800, Math.min(8000, Number(durationMs) || 3500));
+    const targetMinMs = useAdaptive ? Math.min(targetMaxMs, Math.max(1500, Number(minMs) || 3000)) : targetMaxMs;
+
+    const snapshotSettings = { ...settings };
+    // Temporarily probe at clean 100% isolation with gate/AGC off so Auto-tune
+    // measures true isolated speech + true residual bleed instead of being fooled
+    // by a weak dry-mix (Balanced) or previously misconfigured gate/AGC.
+    const needsProbe = probeClean && (
+      snapshotSettings.removal < 100
+      || !snapshotSettings.cleanup
+      || snapshotSettings.cleanupAmount < 100
+      || snapshotSettings.gateStrength > 0
+      || snapshotSettings.autoLevel
+    );
+    const probeSettings = needsProbe
+      ? normalizeSettings({
+          ...snapshotSettings,
+          removal: 100,
+          cleanup: true,
+          cleanupAmount: 100,
+          gateStrength: 0,
+          autoLevel: false,
+        })
+      : snapshotSettings;
+    if (needsProbe) update(probeSettings);
+
+    const frames = [];
+    const startedAt = performance.now();
+    const settleMs = needsProbe ? 180 : 0;
+
+    return new Promise((resolve) => {
+      let finished = false;
+      const done = (result) => {
+        if (finished) return;
+        finished = true;
+        clearInterval(iv);
+        clearTimeout(tm);
+        if (activeTuneCancel === cancel) activeTuneCancel = null;
+        if (needsProbe && !destroyed) update(snapshotSettings);
+        resolve(result);
+      };
+      const cancel = () => done({ ok: false, reason: 'cancelled', message: 'Auto-tune was cancelled.' });
+      activeTuneCancel = cancel;
+
+      const iv = setInterval(() => {
+        if (destroyed) {
+          done({ ok: false, reason: 'stopped', message: 'Filtering stopped during Auto-tune.' });
+          return;
+        }
+        const elapsed = performance.now() - startedAt;
+        if (elapsed < settleMs) return;
+        frames.push(sampleAcousticFrame());
+        if (useAdaptive && (elapsed - settleMs) >= targetMinMs && hasEnoughAcousticData(frames, probeSettings, elapsed - settleMs)) {
+          done(recommendTuning(frames, probeSettings));
+        }
+      }, 50);
+
+      const tm = setTimeout(() => {
+        if (destroyed) {
+          done({ ok: false, reason: 'stopped', message: 'Filtering stopped during Auto-tune.' });
+          return;
+        }
+        frames.push(sampleAcousticFrame());
+        done(recommendTuning(frames, probeSettings));
+      }, targetMaxMs + settleMs);
+    });
   }
 
   function reset() {
@@ -489,14 +816,17 @@ export async function createEngine(ctx, initialSettings = {}, { onFatal } = {}) 
   function destroy() {
     if (destroyed) return;
     destroyed = true;
+    if (activeTuneCancel) activeTuneCancel();
     swapToken++;
     stopPrimaryIsolator(primary);
     for (const node of rn.nodes) {
       try { node.port.postMessage('destroy'); } catch {}
     }
     const all = [
-      input, highpass, swapGate, afterIsolation, dryPath, cleanupPath, cleanupMakeup, clickGuardNode, clickGuardMakeup, gateNode, presence, leveler, boost, limiter, safety,
-      output, preMeter, postMeter, meterSink, rn.splitter, rn.merger, ...rn.nodes,
+      input, highpass, swapGate, afterIsolation, dryPath, cleanupPath, cleanupSidePath, cleanupMakeup,
+      clickGuardNode, clickGuardMakeup, gateNode, warmth, presence, deEsserNode, autoLevelerNode,
+      leveler, boost, limiter, safety, processedPath, bypassDelay, bypassPath,
+      output, preMeter, postMeter, meterSink, rn.monoIn, rn.merger, ...rn.sideNodes, ...rn.nodes,
     ];
     for (const node of all) {
       try { node.disconnect(); } catch {}
@@ -504,15 +834,24 @@ export async function createEngine(ctx, initialSettings = {}, { onFatal } = {}) 
   }
 
   function debugState() {
+    const now = performance.now();
     return {
       destroyed,
+      bypassed,
       aiModel: settings.aiModel,
       activeAiModel: primary?.aiModel || settings.aiModel,
+      lowLatency: settings.lowLatency,
+      activeLowLatency: primary?.lowLatency ?? settings.lowLatency,
       postFilter: settings.postFilter,
+      deReverb: settings.deReverb,
+      stereoAmbience: settings.stereoAmbience,
+      autoLevel: settings.autoLevel,
       cleanup: settings.cleanup,
       clickGuard: settings.clickGuard,
       removal: settings.removal,
+      warmthDb: settings.warmthDb,
       clarityDb: settings.clarityDb,
+      deEsser: settings.deEsser,
       lowCutHz: settings.lowCutHz,
       cleanupAmount: settings.cleanupAmount,
       clickGuardSensitivity: settings.clickGuardSensitivity,
@@ -522,14 +861,23 @@ export async function createEngine(ctx, initialSettings = {}, { onFatal } = {}) 
       clickGuardDepthDb: +clickDepthDb(settings.clickGuardStrength).toFixed(1),
       highpassHz: highpass.frequency.value,
       clickGuardMakeup: clickGuardMakeup.gain.value,
+      warmthGain: warmth.gain.value,
       presenceGain: presence.gain.value,
       boostGain: boost.gain.value,
       outputGain: output.gain.value,
+      processedGain: processedPath.gain.value,
+      bypassGain: bypassPath.gain.value,
       dryGain: dryPath.gain.value,
       cleanupGain: cleanupPath.gain.value,
+      cleanupSideGain: cleanupSidePath.gain.value,
       cleanupMakeup: cleanupMakeup.gain.value,
       limiterReduction: limiter.reduction,
       levelerReduction: leveler.reduction,
+      clickDuckDb: +(settings.clickGuard && now - clickDuckAt <= 420 ? clickDuckDb : 0).toFixed(1),
+      gateCutDb: +(settings.gateStrength > 0 ? gateCutDb : 0).toFixed(1),
+      deEssCutDb: +(settings.deEsser > 0 && now - deEssAt <= 350 ? deEssCutDb : 0).toFixed(1),
+      agcGainDb: +(settings.autoLevel ? agcGainDb : 0).toFixed(1),
+      perf: perfSnapshot(),
     };
   }
 
@@ -539,10 +887,13 @@ export async function createEngine(ctx, initialSettings = {}, { onFatal } = {}) 
     start,
     fadeOut,
     update,
+    setBypass,
+    autoTune,
     levels,
     reset,
     destroy,
     debugState,
+    get bypassed() { return bypassed; },
     get settings() { return settings; },
   };
 }

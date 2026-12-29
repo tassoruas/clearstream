@@ -98,6 +98,9 @@
             // milliseconds makes the worklet emit zeros mid-word — an audible click.
             this._prefillFloats = (options.processorOptions.prefillFloats | 0) || 4608; // 48 ms stereo
             this._playing = false;
+            this._underruns = 0;
+            this._blocks = 0;
+            this._lastPerfBlock = 0;
             this.port.postMessage({ type: 'PROCESSOR_READY' });
         }
 
@@ -121,7 +124,8 @@
 
             if (!this._playing) {
                 if (this._audio_reader.availableRead() < this._prefillFloats) {
-                    for (let n = 0; n < sourceLimit; n++) {
+                    this._blocks++;
+            for (let n = 0; n < sourceLimit; n++) {
                         outputList[n][0].fill(0);
                         if (outputList[n][1]) outputList[n][1].fill(0);
                     }
@@ -153,6 +157,11 @@
             if (produced < this.outputInterleaved.length) {
                 // Underrun after playback started (worker starved for > prefill):
                 // fade the last sample out over ~2 ms rather than cutting to zero.
+                this._underruns++;
+                if (this._blocks - this._lastPerfBlock >= 180) {
+                    this._lastPerfBlock = this._blocks;
+                    this.port.postMessage({ type: 'PERF', underruns: this._underruns });
+                }
                 const total = this.outputInterleaved.length;
                 const lastL = produced >= 2 ? this.outputInterleaved[produced - 2] : 0;
                 const lastR = produced >= 2 ? this.outputInterleaved[produced - 1] : 0;
@@ -171,6 +180,7 @@
                 }
             }
 
+            this._blocks++;
             for (let n = 0; n < sourceLimit; n++) {
                 const leftOut = outputList[n][0];
                 const rightOut = outputList[n][1] || outputList[n][0];

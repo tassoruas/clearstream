@@ -12,34 +12,42 @@ room noise in real time, and plays the speech back — entirely on your device.
 
 - **One-click speech isolation for any tab** — Twitch, YouTube, Kick, X, a
   local video, anything Chrome lets you capture.
-- **Studio AI 48 kHz neural engine (v2.0 default)** — powered by **DPDFNet-2
+- **Studio AI 48 kHz neural engine (default)** — powered by **DPDFNet-2
   48 kHz High-Res** (Dual-Path RNN + DeepFilterNet2) running locally in
   WebAssembly SIMD with a 4-hop phase-aligned **perceptual spectral
-  post-filter** (*Noise floor polish*). Preserves full-band 48 kHz voice
-  naturalness while eliminating music, bowed strings, keyboard/mouse clicks,
-  HVAC/fan hum, and room echo. An optional **Lite AI** (*FastEnhancer*) mode is
-  available in **Advanced** for ultra-low CPU usage, and an optional **GTCRN**
-  second pass adds extra cleanup on top.
-- **Keeps clicks out of the voice** — Studio AI suppresses most clicks natively,
-  and a look-ahead **click guard** catches any sharp millisecond spikes that
-  remain while a slow level reference protects speech.
-- **Built for long stream sessions** — smooth start/stop fades, a 48 ms buffer
-  cushion against worker starvation, live Studio ↔ Lite AI hot-swapping, ramped
-  controls and a soft safety ceiling keep pops and parameter zipper out of the
-  mix.
-- **Makes the voice easy to follow** — gentle high-pass, presence lift, soft
-  leveling, a voice-boost slider and a safety limiter.
-- **Advanced tuning when the default isn't enough** — an **Advanced** page adds
-  the **Studio AI / Lite AI** selector, **Noise floor polish** (perceptual
-  post-filter), low cut, clarity, cleanup blend, click-guard
-  sensitivity/strength and an optional residual gate.
-- **Live before/after meters** so you can see the original mix versus what
-  you're hearing.
-- **Three modes plus fine controls** — Speech only, Balanced, Light touch, or
-  dial in a custom amount of music removal.
-- **Per-tab control** — the toolbar badge shows `ON` on filtered tabs, and each
-  filtered tab gets its own audio graph. Closing a tab or clicking **Stop**
-  restores its normal audio immediately.
+  post-filter** (*Noise floor polish*) and optional **spectral room echo
+  reduction** (*de-reverb*). Preserves full-band 48 kHz voice naturalness while
+  eliminating music, bowed strings, keyboard/mouse clicks, HVAC/fan hum, and
+  room echo. An optional **Lite AI** (*FastEnhancer*) mode is available in
+  **Advanced** (with automatic CPU/underrun monitoring), and an optional
+  **GTCRN** second pass adds extra cleanup on top.
+- **Click Guard v2** — a 4 ms look-ahead, speech-aware split-band transient
+  suppressor that catches rapid keyboard typing bursts (click-gated baseline),
+  mouse clicks mid-speech (5.5 kHz high-band sidechain + 950 Hz LR4 crossover),
+  and sharp ticks with an 8 dB proportional soft knee.
+- **Stereo dry-mix preservation** — keeps isolated speech phase-coherent mono
+  while preserving the original stereo width of music & game ambience below
+  100% Music removal (including when Extra cleanup is on).
+- **Voice shaping & Night mode** — Low cut (40–240 Hz), Warmth (180 Hz),
+  Clarity (3 kHz), dynamic split-band **De-esser** (6.8 kHz), speech-gated
+  **Auto-level (Night mode)** AGC, Voice boost, gentle compression and a soft
+  safety ceiling.
+- **Instant A/B Compare & live diagnostics** — delay-matched **Compare**
+  bypass button right on the meters (in both Main and Advanced), live
+  `−X dB cut` reduction badge, live trigger badges for Click guard, Residual
+  gate, De-esser and Auto-level, plus live CPU load readout.
+- **On-device Auto-Tune** — listens to ~3.5 s of live stream audio locally
+  and automatically dials in Extra cleanup, Noise floor polish, Low cut,
+  Warmth, Clarity, De-esser, Room echo reduction, Click guard, Residual gate,
+  and Voice boost / Auto-level, with a diagnosis summary and 1-click **Undo**.
+- **3-tier Channel / Site / Global profiles + live SPA switching** — save
+  independent tuning per Twitch/Kick/YouTube streamer (`twitch.tv/streamer`),
+  per whole website (`twitch.tv`), or globally, plus up to 8 named custom
+  presets. Switching streams in the same tab automatically switches profiles
+  live with **zero extra permissions**.
+- **Built for long stream sessions** — smooth start/stop fades, 48 ms standard
+  or 24 ms **Low-latency** buffer cushion, live Studio ↔ Lite AI hot-swapping,
+  and an interactive multi-tab switcher with per-tab Stop and click-to-focus.
 - **No accounts, no servers, no network calls** for audio. Nothing is uploaded.
 
 ## Install
@@ -50,7 +58,7 @@ room noise in real time, and plays the speech back — entirely on your device.
    (`C:\Users\tasso\Github\clearstream`).
 4. Pin **ClearStream** to the toolbar if Chrome doesn't do it automatically.
 
-Alternatively, extract `dist/clearstream-2.0.0.zip` and load that folder.
+Alternatively, extract `dist/clearstream-2.5.1.zip` and load that folder.
 
 **Upgrading:** reload ClearStream on `chrome://extensions`. v2.0 upgrades the
 primary isolator to **Studio AI (DPDFNet-2 48 kHz + perceptual post-filter)**
@@ -87,7 +95,7 @@ changes apply live to every filtered tab:
 | **Music removal** | 0–100%. How much of the speech-isolated signal replaces the original mix. Moving it marks the mode **Custom**. |
 | **Voice boost** | 0–200% output gain; 100% is the midpoint. 0 mutes. A soft safety ceiling prevents clipping. |
 | **Extra cleanup** | GTCRN second speech pass, on by default. Removes speech-like music (cello/strings, quiet backing voices) that survives FastEnhancer; +1.5 dB makeup offsets the level it removes. Turn off for the lighter single-pass sound. |
-| **Click guard** | On by default and independent of the modes. A 10 ms look-ahead transient ducker that softens keyboard, mouse and other short clicks (2 ms level vs a 40 ms baseline, ~14 ms hold, −26 dB duck). Turn off for the untouched transient response. |
+| **Click guard** | On by default and independent of the modes. A 4 ms look-ahead split-band transient suppressor that softens keyboard, mouse and rapid-typing clicks (even mid-speech) with a proportional soft knee and speech-preserving crossover (−26 dB default duck). Turn off for the untouched transient response. |
 
 Also fixed in the chain: gentle compression, and a −2.5 dB limiter followed by a
 soft clip ceiling.
@@ -96,30 +104,39 @@ soft clip ceiling.
 
 | If you hear… | Adjust | Trade-off |
 | --- | --- | --- |
+| Echoey / hollow bare-room mic | **Room echo reduction** (0% → 40–80%, Studio AI) | Very high values can dry out natural room air. |
 | Rumble, room boom or low cello/bass notes | **Low cut** (80 Hz default → 120–240 Hz) | Voice gets thinner as you raise it. |
-| Speech feels dull or gets lost under effects | **Clarity** (2.5 dB default → 4–6 dB) | Too high makes “s”/“t” sounds sharp. |
+| Thin or boxy voice | **Warmth** (−4 to +6 dB around 180 Hz) | Too much boost can sound boomy. |
+| Speech feels dull or gets lost under effects | **Clarity** (2.5 dB default → 4–6 dB) | Too high makes “s”/“t” sounds sharp — pair with **De-esser**. |
+| Harsh “s” / “sh” sibilance | **De-esser** (0% → 40–80%, dynamic 6.8 kHz cut) | Extreme settings can slightly soften crisp consonants. |
+| Quiet streamer mixed with loud shouts/alerts | **Auto-level (Night mode)** (speech-gated AGC) | Smooths dynamic range; pauses are gated so noise isn't raised. |
 | GTCRN leaves the voice muffled or eats quiet syllables | **Cleanup blend** (100% → 60–80%) | Less GTCRN means some strings/backing voices come back. |
-| Mouse/keyboard ticks still pop through | **Click guard → Detection threshold** lower (3.5× → 2.8–3.2×) and/or **Ducking strength** higher (up to 150%, 36 dB cap) | Softer hard consonants; can sound lispy at extremes. |
-| Click guard makes speech sound clipped | **Ducking strength** lower (e.g. 50–70%), or turn Click guard off | Clicks come back proportionally. |
+| Mouse/keyboard ticks still pop through | **Click guard → Detection threshold** lower (3.5× → 2.8–3.2×) and/or **Ducking strength** higher (up to 150%, 36 dB cap) | Softer hard consonants at extremes. |
 | Faint room tone, leftover bed or quiet voices in pauses | **Residual gate**: raise **Gate strength** slowly, then set **Threshold** just above the leftover level (start −55 dBFS) | Too high a threshold chops quiet speech tails. Off at 0%. |
-| Quiet streamer, too quiet overall | **Voice boost** (up to 200%) | The limiter/ceiling keeps peaks under control. |
-| Want more original music/ambience back | **Music removal** (down to 0%) or a lighter mode | More music and noise leak with the voice. |
+| High CPU usage / audio crackles on older laptops | Switch to **Lite AI** (or turn **Low-latency mode** off) | Slightly less music suppression on dense mixes than Studio AI. |
+| Want ClearStream to tune everything automatically | Press **Auto-tune** while LIVE (3.5 s local listen + 1-click Undo) | Needs active speech playing during the 3.5 s listen window. |
+| Want different settings per streamer or website | **Profiles & presets** → pick **Global**, **Site** (`twitch.tv`), or **Channel** (`twitch.tv/streamer`), or save named **Presets** | Channel overrides take priority over Site, which overrides Global; switches live on SPA navigation. |
 
 Advanced fields persist independently of the three mode chips; **Reset** in the
-popup or **Reset all tuning** on the page puts everything back to defaults.
+popup or **Reset all** in Advanced puts everything back to defaults.
 
 ## How it works
 
 ```
 stereo tab audio ──▶ offscreen AudioContext (48 kHz)
-  mono downmix (0.5·L + 0.5·R) ─▶ low-cut high-pass (80 Hz default, 40–240)
-    ─▶ FastEnhancer speech isolation (dual-mono)
-    ├─▶ dry path (1 − blend) ───────────────────────────────────────┐
-    └─▶ GTCRN second speech pass (blend 0–100%, +1.5 dB × blend) ───┴─▶ after-isolation (mono)
-  ─▶ click guard (10 ms look-ahead; threshold/strength tunable) ─▶ residual gate (optional)
-  ─▶ presence EQ (+2.5 dB default, 0–8) ─▶ gentle compressor ─▶ voice boost
-  ─▶ limiter ─▶ soft ceiling ─▶ fade in/out ─▶ both ears
-  (plus silent meter taps for the Original / Filtered readout)
+  ├─▶ delay-matched bypass path (Instant A/B Compare) ─────────────────────────────────┐
+  └─▶ low-cut high-pass (80 Hz default, 40–240)                                        │
+        ─▶ Primary Neural Isolator (Mid mono speech + aligned stereo dry Side):        │
+             • Studio AI: DPDFNet-2 48 kHz HR + post-filter + spectral de-reverb       │
+             • Lite AI:   FastEnhancer_S WASM                                          │
+        ├─▶ dry path (1 − blend) ────────────────────────────────────────┐             │
+        ├─▶ GTCRN second pass (Mid) ─────────────────────────────────────┼─▶ afterIso  │
+        └─▶ delay-matched stereo Side bypass around GTCRN ───────────────┘             │
+      ─▶ Click Guard v2 (4 ms look-ahead, LR4 split-band) ─▶ Residual gate (optional)  │
+      ─▶ Warmth EQ (180 Hz) ─▶ Clarity EQ (3 kHz) ─▶ Dynamic De-esser (6.8 kHz)        │
+      ─▶ Speech-gated Auto-leveler (optional) ─▶ gentle compressor ─▶ Voice boost      │
+      ─▶ limiter ─▶ soft ceiling ─▶ processed/bypass crossfade ────────────────────────┴─▶ fade in/out ─▶ speakers
+  (plus silent pre/post meter taps + worklet/worker live telemetry)
 ```
 
 - **Mono speech path, dual-mono output.** A streamer's voice is almost always
@@ -389,7 +406,7 @@ E2E_HEADED=1 npm run test:e2e # optional: visible window, real shortcut + live a
   only change Music removal and Extra cleanup. Use **Reset all tuning** to return
   to the documented defaults.
 - **Expect a short processing delay.** The graph keeps a 48 ms jitter cushion,
-  the click guard adds a 10 ms look-ahead and worklet/model hops add a little
+  the click guard adds a 4 ms look-ahead and worklet/model hops add a little
   more, so the total lag is roughly 60–80 ms. It is meant for watching streams,
   not for live monitoring or calls.
 - **Only the tab you start on is filtered.** Other tabs and system audio are
@@ -422,9 +439,12 @@ anywhere. The only network use is by the **test harness** (loading its local
 ```
 manifest.json              MV3 manifest (permissions, shortcut, CSP)
 background.js              service worker: capture IDs, badges, settings, offscreen lifecycle
-audio-engine.js            per-tab Web Audio graph + FastEnhancer + GTCRN + click guard + gate
-click-guard-worklet.js     look-ahead transient ducker AudioWorklet (own code)
-residual-gate-worklet.js   optional downward-expander AudioWorklet (own code)
+audio-engine.js            per-tab Web Audio graph (DPDFNet-2/FastEnhancer, GTCRN, stereo, EQ, AGC, bypass)
+auto-tuner.js              on-device acoustic analyzer & settings recommender (own code)
+click-guard-worklet.js     Click Guard v2 split-band look-ahead transient suppressor AudioWorklet
+residual-gate-worklet.js   optional stereo-linked downward-expander AudioWorklet
+de-esser-worklet.js        dynamic split-band 6.8 kHz sibilance controller AudioWorklet
+auto-leveler-worklet.js    speech-gated Auto-level (Night mode) AGC AudioWorklet
 offscreen.html / .js       hidden document: tab capture, sessions, diagnostics/test hooks
 settings.js                shared presets, defaults, limits and validation
 popup.html / .css / .js    toolbar UI (main view + in-popup Advanced tuning)
@@ -439,8 +459,13 @@ tests/                     fixture page, audio fixtures, metrics library
   clickguard-worklet.mjs   click-guard worklet test (npm run test:clickguard)
   gate-harness.html        quiet-floor + speech-like signal page for the gate worklet
   gate-worklet.mjs         residual-gate worklet test (npm run test:gate)
+  deesser-harness.html     vowel + sibilance test page for the de-esser worklet
+  deesser-worklet.mjs      de-esser worklet test (npm run test:deesser)
+  autolevel-harness.html   quiet/loud/pause test page for the auto-leveler worklet
+  autolevel-worklet.mjs    auto-leveler worklet test (npm run test:autolevel)
   e2e.mjs                  extension E2E: headless by default; E2E_HEADED=1 adds live audio + shortcut
-  settings.test.mjs        settings/preset/migration unit checks
+  settings.test.mjs        settings/preset/migration/URL-scope unit checks
+  autotuner.test.mjs       on-device Auto-Tune recommendation unit checks
 docs/                      popup + tuning screenshots and spectrograms
 ```
 

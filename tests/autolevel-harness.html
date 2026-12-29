@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>ClearStream auto-leveler harness</title></head>
+<body>
+<script type="module">
+const SR = 48000;
+const DURATION = 5.0;
+const N = Math.round(SR * DURATION);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Quiet voice (−32 dBFS), loud voice (−6 dBFS), and quiet room noise pause (−55 dBFS).
+const quietSeg = [0.2, 1.8];
+const loudSeg = [2.1, 3.5];
+const pauseSeg = [3.7, 4.8];
+
+const left = new Float32Array(N);
+const right = new Float32Array(N);
+
+function env(t, a, b) {
+  const f = 0.03;
+  if (t < a || t > b) return 0;
+  if (t < a + f) return (t - a) / f;
+  if (t > b - f) return (b - t) / f;
+  return 1;
+}
+
+for (let i = 0; i < N; i++) {
+  const t = i / SR;
+  const tone = Math.sin(2 * Math.PI * 300 * t); // RMS = 0.707 * amp
+  let v = 0;
+  // −32 dBFS RMS -> amp ≈ 0.0355
+  v += env(t, ...quietSeg) * 0.0355 * tone;
+  // −6 dBFS RMS -> amp ≈ 0.708
+  v += env(t, ...loudSeg) * 0.708 * tone;
+  // −55 dBFS RMS pause floor -> amp ≈ 0.0025
+  v += env(t, ...pauseSeg) * 0.0025 * Math.sin(2 * Math.PI * 180 * t);
+  left[i] = v;
+  right[i] = v;
+}
+
+function toBase64(bytes) {
+  const chunk = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  return btoa(binary);
+}
+
+window.agcFixture = {
+  sampleRate: SR,
+  quietSeg,
+  loudSeg,
+  pauseSeg,
+  inputF32Base64: toBase64(new Uint8Array(left.buffer)),
+};
+
+window.runAgcTake = async function runAgcTake({ enabled = false, seconds = 5.25 } = {}) {
+  const ctx = new AudioContext({ sampleRate: SR, latencyHint: 'interactive' });
+  await ctx.resume();
+  await ctx.audioWorklet.addModule('../auto-leveler-worklet.js');
+
+  const node = new AudioWorkletNode(ctx, 'auto-leveler-processor', {
+    numberOfInputs: 1,
+    numberOfOutputs: 1,
+    channelCount: 2,
+    channelCountMode: 'explicit',
+    channelInterpretation: 'speakers',
+    outputChannelCount: [2],
+    processorOptions: { enabled },
+  });
+
+  const telemetry = [];
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Auto-leveler not ready')), 5000);
+    node.port.onmessage = (event) => {
+      if (event.data?.type === 'PROCESSOR_READY') {
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+  });
+  node.port.onmessage = (event) => {
+    if (event.data?.type === 'TELEMETRY') telemetry.push(event.data.gainDb);
+  };
+
+  const buf = ctx.createBuffer(2, N, SR);
+  buf.copyToChannel(left, 0);
+  buf.copyToChannel(right, 1);
+
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const dest = ctx.createMediaStreamDestination();
+  src.connect(node).connect(dest);
+
+  const rec = new MediaRecorder(dest.stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 128000 });
+  const chunks = [];
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.start(250);
+  await sleep(100);
+  src.start(ctx.currentTime + 0.03);
+  await sleep(seconds * 1000);
+  const stopped = new Promise((resolve) => { rec.onstop = resolve; });
+  rec.stop();
+  await stopped;
+  src.stop();
+  node.disconnect();
+  const sampleRate = ctx.sampleRate;
+  await ctx.close();
+
+  const blob = new Blob(chunks, { type: 'audio/webm' });
+  const arr = await blob.arrayBuffer();
+  return {
+    base64: toBase64(new Uint8Array(arr)),
+    bytes: blob.size,
+    sampleRate,
+    minGainDb: telemetry.length ? Math.min(...telemetry) : 0,
+    maxGainDb: telemetry.length ? Math.max(...telemetry) : 0,
+  };
+};
+
+window.agcReady = true;
+</script>
+</body>
+</html>

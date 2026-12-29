@@ -10,8 +10,10 @@
 -->
 <script type="module">
 const SR = 48000;
-const DURATION = 5.0;
+const DURATION = 6.0;
 const SPEECH_SEGMENTS = [[0.70, 1.15], [1.55, 2.05], [2.45, 2.95], [3.35, 3.85], [4.25, 4.70]];
+// Clean speech segments (no mid-speech click overlaid) for pure speech retention checks.
+const CLEAN_SPEECH_SEGMENTS = [[0.70, 1.15], [1.55, 2.05], [3.35, 3.85], [4.25, 4.70]];
 const CLICKS = [
   { timeSec: 0.25, kind: 'clack', peak: 0.32 },
   { timeSec: 0.45, kind: 'mouse', peak: 0.30 },
@@ -21,6 +23,15 @@ const CLICKS = [
   { timeSec: 4.02, kind: 'clack', peak: 0.32 },
   { timeSec: 4.86, kind: 'tick', peak: 0.28 },
 ];
+// Rapid keyboard typing burst: 4 consecutive clicks 55 ms apart (tests baseline freeze).
+const RAPID_CLICKS = [
+  { timeSec: 5.20, kind: 'clack', peak: 0.32 },
+  { timeSec: 5.255, kind: 'clack', peak: 0.32 },
+  { timeSec: 5.31, kind: 'mouse', peak: 0.30 },
+  { timeSec: 5.365, kind: 'tick', peak: 0.30 },
+];
+// Sharp mouse click landing dead-center inside an active speech syllable (2.45–2.95 s).
+const MID_SPEECH_CLICK = { timeSec: 2.70, kind: 'mouse', peak: 0.32, speechSegment: [2.45, 2.95] };
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -64,9 +75,10 @@ function buildSignal() {
     }
   }
 
-  // Clicks in the gaps: switch thock/clack, mouse click, and a sharp tick.
-  for (let ci = 0; ci < CLICKS.length; ci++) {
-    const c = CLICKS[ci];
+  // Clicks: isolated gap clicks, rapid typing burst, and a click mid-speech.
+  const allClicks = [...CLICKS, ...RAPID_CLICKS, MID_SPEECH_CLICK];
+  for (let ci = 0; ci < allClicks.length; ci++) {
+    const c = allClicks[ci];
     const cr = mulberry32(500 + ci * 41);
     const len = Math.round(0.06 * SR);
     const click = new Float32Array(len);
@@ -108,12 +120,14 @@ const signal = buildSignal();
 window.guardFixture = {
   sampleRate: SR,
   durationSec: DURATION,
-  speechSegments: SPEECH_SEGMENTS,
+  speechSegments: CLEAN_SPEECH_SEGMENTS,
   clicks: CLICKS,
+  rapidClicks: RAPID_CLICKS,
+  midSpeechClick: MID_SPEECH_CLICK,
   inputF32Base64: toBase64(new Uint8Array(signal.samples.buffer)),
 };
 
-window.runGuardTake = async function runGuardTake({ enabled = true, seconds = 5.35 } = {}) {
+window.runGuardTake = async function runGuardTake({ enabled = true, seconds = 6.35 } = {}) {
   const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
   await ctx.resume();
   await ctx.audioWorklet.addModule('../click-guard-worklet.js');
@@ -126,6 +140,7 @@ window.runGuardTake = async function runGuardTake({ enabled = true, seconds = 5.
     outputChannelCount: [1],
     processorOptions: { enabled },
   });
+  const telemetry = [];
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('click guard processor did not signal ready')), 4000);
     node.port.onmessage = (event) => {
@@ -135,6 +150,9 @@ window.runGuardTake = async function runGuardTake({ enabled = true, seconds = 5.
     };
     node.onprocessorerror = (event) => { clearTimeout(timer); reject(new Error(event?.message || 'click guard crashed')); };
   });
+  node.port.onmessage = (event) => {
+    if (event.data?.type === 'TELEMETRY') telemetry.push(event.data.reductionDb);
+  };
 
   const buffer = ctx.createBuffer(1, signal.samples.length, 48000);
   buffer.copyToChannel(signal.samples, 0);
@@ -159,7 +177,12 @@ window.runGuardTake = async function runGuardTake({ enabled = true, seconds = 5.
 
   const blob = new Blob(chunks, { type: 'audio/webm' });
   const buf = await blob.arrayBuffer();
-  return { base64: toBase64(new Uint8Array(buf)), bytes: blob.size, sampleRate: 48000 };
+  return {
+    base64: toBase64(new Uint8Array(buf)),
+    bytes: blob.size,
+    sampleRate: 48000,
+    maxTelemetryDb: telemetry.length ? Math.max(...telemetry) : 0,
+  };
 };
 
 window.guardReady = true;

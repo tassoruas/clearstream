@@ -32,10 +32,29 @@
           <p class="tagline">Speech filter for any tab</p>
         </div>
       </div>
-      <span id="status" class="status" aria-live="polite"><i class="status-dot"></i><span id="statusText">OFF</span></span>
+      <button id="status" class="status" type="button" aria-live="polite" title="Toggle filtering for this tab"><i class="status-dot"></i><span id="statusText">OFF</span></button>
     </header>
 
     <p id="error" class="error" role="alert" hidden></p>
+
+    <div id="cpuWarn" class="cpu-warn" role="status" hidden>
+      <span id="cpuWarnText">High CPU load on Studio AI</span>
+      <div class="cpu-warn-actions">
+        <button id="switchLiteBtn" class="text-btn accent" type="button">Use Lite AI</button>
+        <button id="dismissCpuBtn" class="icon-x" type="button" aria-label="Dismiss CPU notice">×</button>
+      </div>
+    </div>
+
+    <div id="tuneBanner" class="tune-banner" role="status" hidden>
+      <div class="tune-row">
+        <span id="tuneText" class="tune-text">Listening to voice…</span>
+        <div id="tuneActions" class="tune-actions" hidden>
+          <button id="tuneUndoBtn" class="text-btn accent" type="button">Undo</button>
+          <button id="tuneDismissBtn" class="icon-x" type="button" aria-label="Dismiss auto-tune summary">×</button>
+        </div>
+      </div>
+      <div id="tuneTrack" class="tune-track" hidden><i id="tuneFill" class="tune-fill"></i></div>
+    </div>
 
     <div id="mainView" class="view">
       <section class="hero" aria-label="Filtering">
@@ -100,7 +119,13 @@
           <div class="meter-track"><i id="outBar" class="meter-fill filtered"></i></div>
           <span id="outDb" class="meter-db">–</span>
         </div>
-        <p class="meter-note"><span class="live-tick"></span>Live levels from this tab</p>
+        <div class="meter-foot">
+          <p class="meter-note"><span class="live-tick"></span><span id="meterNoteText">Live levels from this tab</span></p>
+          <div class="meter-right">
+            <span id="meterDelta" class="meter-delta" hidden></span>
+            <button id="compareBtn" class="compare-btn" type="button" aria-pressed="false" title="Compare original audio">Compare</button>
+          </div>
+        </div>
       </section>
 
       <section class="card controls" aria-label="Filter settings">
@@ -108,6 +133,7 @@
           <span class="section-title">Mode</span>
           <span id="customTag" class="custom-tag" hidden>Custom</span>
           <div class="head-actions">
+            <button id="autoTuneBtn" class="text-btn tune" type="button" title="Start filtering first to auto-tune" disabled>Auto-tune</button>
             <button id="resetBtn" class="text-btn" type="button">Reset</button>
             <button id="advancedBtn" class="text-btn accent" type="button" title="Open advanced tuning">Advanced</button>
           </div>
@@ -164,8 +190,11 @@
       </section>
 
       <div id="others" class="others" hidden>
-        <span id="othersText">Also filtering 1 other tab</span>
-        <button id="stopAllBtn" class="text-btn" type="button">Stop all</button>
+        <div class="others-head">
+          <span id="othersText">Also filtering 1 other tab</span>
+          <button id="stopAllBtn" class="text-btn" type="button">Stop all</button>
+        </div>
+        <div id="othersList" class="others-list"></div>
       </div>
     </div>
 
@@ -177,9 +206,32 @@
           </svg>
           Back
         </button>
-        <span class="adv-title">Advanced tuning</span>
-        <button id="advResetBtn" class="text-btn" type="button">Reset all</button>
+        <span class="adv-title">Advanced</span>
+        <div class="head-actions">
+          <button id="advAutoTuneBtn" class="text-btn tune" type="button" title="Start filtering first to auto-tune" disabled>Auto-tune</button>
+          <button id="advResetBtn" class="text-btn" type="button">Reset all</button>
+        </div>
       </div>
+
+      <section id="advMeters" class="card meters meters-compact" aria-label="Live audio levels" hidden>
+        <div class="meter-row">
+          <span class="meter-label"><i class="m-dot original"></i>Original</span>
+          <div class="meter-track"><i id="advInBar" class="meter-fill original"></i></div>
+          <span id="advInDb" class="meter-db">–</span>
+        </div>
+        <div class="meter-row">
+          <span class="meter-label"><i class="m-dot filtered"></i>Filtered</span>
+          <div class="meter-track"><i id="advOutBar" class="meter-fill filtered"></i></div>
+          <span id="advOutDb" class="meter-db">–</span>
+        </div>
+        <div class="meter-foot">
+          <p class="meter-note"><span class="live-tick"></span><span id="advMeterNoteText">Live levels</span></p>
+          <div class="meter-right">
+            <span id="advMeterDelta" class="meter-delta" hidden></span>
+            <button id="advCompareBtn" class="compare-btn" type="button" aria-pressed="false" title="Compare original audio">Compare</button>
+          </div>
+        </div>
+      </section>
 
       <div class="adv-scroll">
         <div class="card adv-card">
@@ -206,11 +258,38 @@
             <div class="range-scale" aria-hidden="true"><span>0% · raw</span><span>100% · deepest</span></div>
           </div>
           <p id="postFilterNotice" class="adv-help">Perceptual post-filter tightens fan hiss and music beds without dulling speech.</p>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="deReverb">Room echo reduction</label>
+              <output id="deReverbOut" for="deReverb">0% · off</output>
+            </div>
+            <input id="deReverb" class="range" type="range" min="0" max="100" step="5" value="0">
+            <div class="range-scale" aria-hidden="true"><span>0% · off</span><span>100% · driest</span></div>
+          </div>
+          <p id="deReverbNotice" class="adv-help">Spectral late-reverb tail reducer tightens echoey rooms without touching direct speech.</p>
+          <label class="toggle-row adv-toggle" for="stereoAmbience">
+            <span>
+              <b>Keep stereo ambience</b>
+              <small id="stereoNotice">Active below 100% Music removal (Balanced / Light touch).</small>
+            </span>
+            <input id="stereoAmbience" class="switch" type="checkbox" checked>
+          </label>
+          <label class="toggle-row adv-toggle" for="lowLatency">
+            <span>
+              <b>Low-latency mode</b>
+              <small>24 ms buffer for tighter lip-sync; turn off if audio crackles</small>
+            </span>
+            <input id="lowLatency" class="switch" type="checkbox">
+          </label>
         </div>
 
         <div class="card adv-card">
           <div class="section-head">
             <span class="section-title">Voice tone</span>
+            <div class="head-badges">
+              <span id="agcBadge" class="trig-badge" hidden><i class="trig-dot"></i><span id="agcBadgeText">0 dB</span></span>
+              <span id="deEssBadge" class="trig-badge" hidden><i class="trig-dot"></i><span id="deEssBadgeText">Ready</span></span>
+            </div>
           </div>
           <div class="slider-row">
             <div class="slider-head">
@@ -222,12 +301,35 @@
           </div>
           <div class="slider-row">
             <div class="slider-head">
+              <label for="warmth">Warmth</label>
+              <output id="warmthOut" for="warmth">0.0 dB</output>
+            </div>
+            <input id="warmth" class="range" type="range" min="-4" max="6" step="0.5" value="0">
+            <div class="range-scale" aria-hidden="true"><span>−4 dB · cleaner</span><span>+6 dB · fuller</span></div>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
               <label for="clarity">Clarity</label>
               <output id="clarityOut" for="clarity">2.5 dB</output>
             </div>
             <input id="clarity" class="range" type="range" min="0" max="8" step="0.5" value="2.5">
             <div class="range-scale" aria-hidden="true"><span>0 dB · natural</span><span>8 dB · forward</span></div>
           </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="deEsser">De-esser</label>
+              <output id="deEsserOut" for="deEsser">0% · off</output>
+            </div>
+            <input id="deEsser" class="range" type="range" min="0" max="100" step="5" value="0">
+            <div class="range-scale" aria-hidden="true"><span>0% · off</span><span>100% · max tame</span></div>
+          </div>
+          <label class="toggle-row adv-toggle" for="autoLevel">
+            <span>
+              <b>Auto-level (Night mode)</b>
+              <small>Keeps quiet &amp; loud voices steady without boosting pauses</small>
+            </span>
+            <input id="autoLevel" class="switch" type="checkbox">
+          </label>
         </div>
 
         <div class="card adv-card">
@@ -248,6 +350,7 @@
         <div class="card adv-card">
           <div class="section-head">
             <span class="section-title">Click guard</span>
+            <span id="clickBadge" class="trig-badge" hidden><i class="trig-dot"></i><span id="clickBadgeText">Watching</span></span>
           </div>
           <div class="slider-row">
             <div class="slider-head">
@@ -271,6 +374,7 @@
         <div class="card adv-card">
           <div class="section-head">
             <span class="section-title">Residual gate</span>
+            <span id="gateBadge" class="trig-badge" hidden><i class="trig-dot"></i><span id="gateBadgeText">Open</span></span>
           </div>
           <div class="slider-row">
             <div class="slider-head">
@@ -290,6 +394,33 @@
           </div>
           <p id="gateSummary" class="adv-help">Off. Raise Gate strength to push down quiet room tone in pauses.</p>
         </div>
+
+        <div id="profilesCard" class="card adv-card">
+          <div class="section-head">
+            <span class="section-title">Profiles &amp; presets</span>
+            <span id="siteProfileTag" class="custom-tag" hidden>Channel</span>
+          </div>
+          <div id="scopeGroup" class="scope-tabs" role="radiogroup" aria-label="Profile scope">
+            <button class="scope-tab" type="button" role="radio" data-scope="global" aria-checked="true">
+              <span class="scope-kind">Global</span>
+              <span class="scope-val">All sites</span>
+            </button>
+            <button id="scopeSiteBtn" class="scope-tab" type="button" role="radio" data-scope="site" aria-checked="false">
+              <span class="scope-kind">Site</span>
+              <span id="scopeSiteVal" class="scope-val">This site</span>
+            </button>
+            <button id="scopePathBtn" class="scope-tab" type="button" role="radio" data-scope="path" aria-checked="false">
+              <span id="scopePathKind" class="scope-kind">Channel</span>
+              <span id="scopePathVal" class="scope-val">This page</span>
+            </button>
+          </div>
+          <p id="scopeHint" class="adv-help">Using global defaults across all sites.</p>
+          <div id="customPresetsList" class="preset-chips" hidden></div>
+          <form id="savePresetForm" class="preset-save">
+            <input id="presetName" class="preset-input" type="text" maxlength="24" placeholder="Save tuning as preset…" autocomplete="off">
+            <button id="savePresetBtn" class="text-btn accent" type="submit">Save</button>
+          </form>
+        </div>
       </div>
     </section>
 
@@ -301,7 +432,7 @@
         </svg>
         On-device · nothing uploaded
       </span>
-      <span class="version">v2.0.0</span>
+      <span class="version">v2.5.1</span>
     </footer>
   </main>
 </body>

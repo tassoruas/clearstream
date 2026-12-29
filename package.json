@@ -1,6 +1,6 @@
 {
   "name": "clearstream-extension",
-  "version": "2.0.0",
+  "version": "2.5.1",
   "private": true,
   "description": "ClearStream — Studio-grade 48 kHz real-time AI noise cancellation & speech isolation for any tab (Chrome MV3 extension)",
   "homepage": "https://github.com/tassoruas/clearstream",
@@ -16,11 +16,14 @@
     "fixtures": "node tests/make-fixtures.mjs",
     "test:fft": "node tests/fft960.test.mjs",
     "test:settings": "node tests/settings.test.mjs",
+    "test:autotuner": "node tests/autotuner.test.mjs",
     "test:clickguard": "node tests/clickguard-worklet.mjs",
     "test:gate": "node tests/gate-worklet.mjs",
+    "test:deesser": "node tests/deesser-worklet.mjs",
+    "test:autolevel": "node tests/autolevel-worklet.mjs",
     "test:engine": "node tests/engine-headless.mjs",
     "test:e2e": "node tests/e2e.mjs",
-    "test": "node tests/fft960.test.mjs && node tests/settings.test.mjs && node tests/clickguard-worklet.mjs && node tests/gate-worklet.mjs && node tests/engine-headless.mjs && node tests/e2e.mjs",
+    "test": "node tests/fft960.test.mjs && node tests/settings.test.mjs && node tests/autotuner.test.mjs && node tests/clickguard-worklet.mjs && node tests/gate-worklet.mjs && node tests/deesser-worklet.mjs && node tests/autolevel-worklet.mjs && node tests/engine-headless.mjs && node tests/e2e.mjs",
     "icons": "python3 scripts/make-icons.py",
     "package": "node scripts/package.mjs"
   },

@@ -91,15 +91,20 @@
     let loopToken = 0;
     let currentWet = 1;
     let targetWet = 1;
+    let stereoDry = true;
+    let currentSideGain = 0;
     // Ramp the dry/wet mix across hops (≈10.7 ms each) so dragging the removal
     // slider never steps the enhancer output abruptly.
     const WET_STEP_PER_HOP = 0.08;
     let processing = false;
     let pendingOutputFrame = null;
     let pendingOutputOffset = 0;
+    let perfAvgMs = 0;
+    let perfHops = 0;
 
     const stereoInput = new Float32Array(HOP_SIZE * CHANNEL_COUNT);
     const stereoOutput = new Float32Array(HOP_SIZE * CHANNEL_COUNT);
+    const sideBuf = new Float32Array(HOP_SIZE);
 
     // Per channel: { handle, input: Float32Array view, output: Float32Array view }
     const channelStates = [];
@@ -131,9 +136,13 @@
     function resetState() {
         stereoInput.fill(0);
         stereoOutput.fill(0);
+        sideBuf.fill(0);
         pendingOutputFrame = null;
         pendingOutputOffset = 0;
         currentWet = targetWet;
+        currentSideGain = stereoDry ? (1 - targetWet) : 0;
+        perfAvgMs = 0;
+        perfHops = 0;
         statesEqual = true;
         rightStale = false;
         monoRun = 0;
@@ -198,56 +207,46 @@
     }
 
     function processStereoFrame() {
+        const t0 = performance.now();
         refreshViews();
         if (currentWet !== targetWet) {
             const delta = targetWet - currentWet;
             currentWet += Math.max(-WET_STEP_PER_HOP, Math.min(WET_STEP_PER_HOP, delta));
         }
+        const targetSideGain = stereoDry ? (1 - currentWet) : 0;
+        if (currentSideGain !== targetSideGain) {
+            const delta = targetSideGain - currentSideGain;
+            currentSideGain += Math.max(-WET_STEP_PER_HOP, Math.min(WET_STEP_PER_HOP, delta));
+        }
+
+        // Process Mid = 0.5*(L+R) through a single FastEnhancer stream for mono-coherent
+        // speech (no stereo warble), and preserve Side = 0.5*(L-R) on the dry ambience.
+        // FastEnhancer's dry path has 0-sample latency, so sideBuf aligns sample-exact.
         const left = channelStates[0];
-        const right = channelStates[1];
-        let mono = true;
         for (let i = 0; i < HOP_SIZE; i++) {
             const base = i * CHANNEL_COUNT;
             const l = stereoInput[base];
             const r = stereoInput[base + 1];
-            left.input[i] = l;
-            right.input[i] = r;
-            if (l !== r) mono = false;
+            left.input[i] = 0.5 * (l + r);
+            sideBuf[i] = 0.5 * (l - r);
         }
 
-        if (mono) {
-            monoRun++;
-            if (!statesEqual && monoRun >= MONO_RESYNC_HOPS) {
-                statesEqual = true; // both streams have seen the same audio long enough to have converged
-                rightStale = true;
-            }
-        } else {
-            monoRun = 0;
-        }
-
-        if (mono && statesEqual) {
-            fe.fe_stream_process(left.handle, currentWet);
-            rightStale = true;
-            for (let i = 0; i < HOP_SIZE; i++) {
-                const v = left.output[i];
-                stereoOutput[i * CHANNEL_COUNT] = v;
-                stereoOutput[i * CHANNEL_COUNT + 1] = v;
-            }
-            return stereoOutput;
-        }
-
-        if (rightStale) {
-            fe.fe_stream_copy_state(right.handle, left.handle);
-            rightStale = false;
-        }
-        statesEqual = false;
         fe.fe_stream_process(left.handle, currentWet);
-        fe.fe_stream_process(right.handle, currentWet);
 
+        const sideMix = currentSideGain > 1e-6 ? currentSideGain : 0;
         for (let i = 0; i < HOP_SIZE; i++) {
+            const mid = left.output[i];
+            const side = sideMix > 0 ? sideBuf[i] * sideMix : 0;
             const base = i * CHANNEL_COUNT;
-            stereoOutput[base] = left.output[i];
-            stereoOutput[base + 1] = right.output[i];
+            stereoOutput[base] = mid + side;
+            stereoOutput[base + 1] = mid - side;
+        }
+
+        const dt = performance.now() - t0;
+        perfAvgMs = perfAvgMs === 0 ? dt : perfAvgMs * 0.9 + dt * 0.1;
+        if (++perfHops >= 48) {
+            perfHops = 0;
+            self.postMessage({ type: 'PERF', avgMs: +perfAvgMs.toFixed(2), budgetMs: 10.67 });
         }
 
         return stereoOutput;
@@ -322,6 +321,8 @@
                     rawWritePtr = new Int32Array(data.rawSab, 0, 1);
                     currentWet = Math.max(0, Math.min(1, (data.suppressionLevel ?? 100) / 100));
                     targetWet = currentWet;
+                    stereoDry = data.stereoAmbience !== false;
+                    currentSideGain = stereoDry ? (1 - targetWet) : 0;
                     await ensureModel(data.modelUrl || MODEL_PATH);
                     resetState();
 
@@ -339,6 +340,10 @@
             case 'set_suppression_level': {
                 const level = typeof data.level === 'number' ? data.level : 100;
                 targetWet = Math.max(0, Math.min(1, level / 100));
+                break;
+            }
+            case 'set_stereo_ambience': {
+                stereoDry = data.enabled !== false;
                 break;
             }
             case 'RESET_BUFFERS': {

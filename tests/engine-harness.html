@@ -30,13 +30,60 @@ function toBase64(bytes) {
   return btoa(binary);
 }
 
-window.runTake = async function runTake({ aiModel = DEFAULTS.aiModel, postFilter = DEFAULTS.postFilter, cleanup = true, clickGuard = true, seconds = 8.2, removal = 100, asset = 'assets/mix.wav' } = {}) {
+window.runTake = async function runTake({
+  aiModel = DEFAULTS.aiModel,
+  postFilter = DEFAULTS.postFilter,
+  deReverb = DEFAULTS.deReverb,
+  lowLatency = DEFAULTS.lowLatency,
+  autoLevel = DEFAULTS.autoLevel,
+  stereoAmbience = DEFAULTS.stereoAmbience,
+  warmthDb = DEFAULTS.warmthDb,
+  deEsser = DEFAULTS.deEsser,
+  cleanup = true,
+  clickGuard = true,
+  bypass = false,
+  runAutoTuneMs = 0,
+  seconds = 8.2,
+  removal = 100,
+  asset = 'assets/mix.wav',
+  syntheticStereo = false,
+} = {}) {
   const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
   await ctx.resume();
-  const engine = await createEngine(ctx, { ...DEFAULTS, aiModel, postFilter, cleanup, clickGuard, removal });
-  const mix = await loadMix(ctx, asset);
+  const engine = await createEngine(ctx, {
+    ...DEFAULTS,
+    aiModel,
+    postFilter,
+    deReverb,
+    lowLatency,
+    autoLevel,
+    stereoAmbience,
+    warmthDb,
+    deEsser,
+    cleanup,
+    clickGuard,
+    removal,
+  });
+  if (bypass) engine.setBypass(true);
+  let audioBuf;
+  if (syntheticStereo) {
+    const N = Math.round(48000 * (seconds + 0.5));
+    audioBuf = ctx.createBuffer(2, N, 48000);
+    const l = audioBuf.getChannelData(0);
+    const r = audioBuf.getChannelData(1);
+    for (let i = 0; i < N; i++) {
+      const t = i / 48000;
+      // Centered speech-band tone (Mid) + wide out-of-phase stereo bed (Side).
+      const mid = 0.22 * Math.sin(2 * Math.PI * 300 * t);
+      const side = 0.22 * Math.sin(2 * Math.PI * 520 * t);
+      l[i] = mid + side;
+      r[i] = mid - side;
+    }
+  } else {
+    audioBuf = await loadMix(ctx, asset);
+  }
   const src = ctx.createBufferSource();
-  src.buffer = mix;
+  src.buffer = audioBuf;
   src.connect(engine.input);
   const dest = ctx.createMediaStreamDestination();
   engine.output.connect(dest);
@@ -48,7 +95,14 @@ window.runTake = async function runTake({ aiModel = DEFAULTS.aiModel, postFilter
   const startAt = ctx.currentTime + 0.03;
   src.start(startAt);
   engine.start();
-  await sleep(seconds * 1000);
+  let autoTuneResult = null;
+  if (runAutoTuneMs > 0) {
+    await sleep(600);
+    autoTuneResult = await engine.autoTune({ durationMs: runAutoTuneMs });
+    await sleep(Math.max(100, seconds * 1000 - 600 - runAutoTuneMs));
+  } else {
+    await sleep(seconds * 1000);
+  }
   const levelsBefore = engine.levels();
   const debug = engine.debugState();
   const stopped = new Promise((resolve) => { rec.onstop = resolve; });
@@ -67,6 +121,7 @@ window.runTake = async function runTake({ aiModel = DEFAULTS.aiModel, postFilter
     sampleRate,
     levelsBefore,
     debug,
+    autoTuneResult,
   };
 };
 window.labReady = true;

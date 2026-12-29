@@ -216,8 +216,8 @@ async function main() {
     assert(t2 > t1 + 0.15, `fixture audio is not advancing (${t1} → ${t2})`);
     log(`fixture audio playing at ${t2.toFixed(2)} s`);
 
-    // 2. Reset stored settings so the run starts from documented defaults.
-    await sw.evaluate(async (defaults) => chrome.storage.local.set({ settings: defaults }), DEFAULTS);
+    // 2. Reset stored settings and profiles so the run starts from documented defaults.
+    await sw.evaluate(async (defaults) => chrome.storage.local.set({ settings: defaults, siteProfiles: {}, pathProfiles: {}, customPresets: [] }), DEFAULTS);
 
     const tabId = await sw.evaluate(async () => {
       const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
@@ -358,6 +358,21 @@ async function main() {
     assert(liveUi.height <= 600, `popup is ${liveUi.height}px tall; Chrome popups cap at 600px`);
     await popup.screenshot({ path: path.join(ARTIFACTS, 'popup-live.png'), clip: { x: 0, y: 0, width: 372, height: Math.ceil(liveUi.height) } });
 
+    // Instant A/B Bypass ("Compare") in main view: switches badge to A/B and bypasses engine.
+    await popup.click('#compareBtn');
+    await sleep(250);
+    let bypassState = await offscreen('debug-state');
+    let badgeByp = await sw.evaluate(async (id) => chrome.action.getBadgeText({ tabId: id }), tabId);
+    let statusByp = await popup.evaluate(() => document.getElementById('statusText').textContent);
+    log('after Compare on:', JSON.stringify({ bypassed: bypassState?.sessions?.[0]?.engine?.bypassed, badge: badgeByp, status: statusByp }));
+    assert(bypassState?.sessions?.[0]?.engine?.bypassed === true, 'Compare button did not enable engine bypass');
+    assert(badgeByp === 'A/B' && statusByp === 'A/B', `expected A/B badge and status, got ${badgeByp} / ${statusByp}`);
+    await popup.click('#compareBtn');
+    await sleep(250);
+    bypassState = await offscreen('debug-state');
+    badgeByp = await sw.evaluate(async (id) => chrome.action.getBadgeText({ tabId: id }), tabId);
+    assert(bypassState?.sessions?.[0]?.engine?.bypassed === false && badgeByp === 'ON', 'Compare toggle off did not restore filtering');
+
     // Preset → Balanced
     await popup.click('.preset[data-preset="balanced"]');
     await sleep(350);
@@ -424,25 +439,53 @@ async function main() {
     await popup.waitForFunction(() => !document.getElementById('advancedView').hidden && document.getElementById('mainView').hidden, { timeout: 4000 });
     await sleep(200);
     assert((await browser.pages()).length === pagesBeforeCount, 'Advanced button should stay inside the popup, not open a new tab');
-    const advInit = await popup.evaluate(() => ({
-      height: document.querySelector('.app').getBoundingClientRect().height,
-      aiModel: document.querySelector('.ai-model[aria-checked="true"]')?.dataset.aiModel,
-      postFilter: document.getElementById('postFilter').value,
-      lowCut: document.getElementById('lowCut').value,
-      lowCutOut: document.getElementById('lowCutOut').textContent,
-      clarity: document.getElementById('clarity').value,
-      cleanupAmount: document.getElementById('cleanupAmount').value,
-      cgSensitivity: document.getElementById('cgSensitivity').value,
-      cgStrength: document.getElementById('cgStrength').value,
-      gateStrength: document.getElementById('gateStrength').value,
-      gateThreshold: document.getElementById('gateThreshold').value,
-      gateDisabled: document.getElementById('gateThreshold').disabled,
-    }));
+    const advInit = await popup.evaluate(() => {
+      const metersEl = document.getElementById('advMeters');
+      const scroller = document.querySelector('.adv-scroll');
+      const topBefore = metersEl.getBoundingClientRect().top;
+      scroller.scrollTop = scroller.scrollHeight;
+      const topAfter = metersEl.getBoundingClientRect().top;
+      const scrolled = scroller.scrollTop > 0;
+      scroller.scrollTop = 0;
+      return {
+        height: document.querySelector('.app').getBoundingClientRect().height,
+        advMetersHidden: metersEl.hidden,
+        advMetersHeight: metersEl.getBoundingClientRect().height,
+        advMetersPinned: topBefore === topAfter && scrolled,
+        advInDb: document.getElementById('advInDb').textContent,
+        advOutDb: document.getElementById('advOutDb').textContent,
+        aiModel: document.querySelector('.ai-model[aria-checked="true"]')?.dataset.aiModel,
+        postFilter: document.getElementById('postFilter').value,
+        stereoAmbience: document.getElementById('stereoAmbience').checked,
+        lowCut: document.getElementById('lowCut').value,
+        lowCutOut: document.getElementById('lowCutOut').textContent,
+        warmth: document.getElementById('warmth').value,
+        clarity: document.getElementById('clarity').value,
+        deEsser: document.getElementById('deEsser').value,
+        clickBadgeHidden: document.getElementById('clickBadge').hidden,
+        gateBadgeHidden: document.getElementById('gateBadge').hidden,
+        deEssBadgeHidden: document.getElementById('deEssBadge').hidden,
+        cleanupAmount: document.getElementById('cleanupAmount').value,
+        cgSensitivity: document.getElementById('cgSensitivity').value,
+        cgStrength: document.getElementById('cgStrength').value,
+        gateStrength: document.getElementById('gateStrength').value,
+        gateThreshold: document.getElementById('gateThreshold').value,
+        gateDisabled: document.getElementById('gateThreshold').disabled,
+      };
+    });
     log('in-popup advanced initial:', JSON.stringify(advInit));
     assert(advInit.height <= 600, `in-popup advanced view is ${advInit.height}px tall; Chrome popups cap at 600px`);
+    assert(advInit.advMetersHidden === false && advInit.advMetersHeight > 0, 'advanced view should show live meters while filtering');
+    assert(advInit.advMetersPinned === true, 'advanced view meters should stay pinned while scrolling');
+    if (!HEADLESS) assert(advInit.advInDb !== '–' && advInit.advOutDb !== '–', 'advanced view meters are not updating');
+    await popup.screenshot({ path: path.join(ARTIFACTS, 'popup-adv-live.png'), clip: { x: 0, y: 0, width: 372, height: Math.ceil(advInit.height) } });
     assert(advInit.aiModel === 'studio' && advInit.postFilter === '75', 'advanced view did not render Studio AI defaults');
+    assert(advInit.stereoAmbience === true, 'stereo ambience should be enabled by default');
     assert(advInit.lowCut === '80' && advInit.lowCutOut === '80 Hz', 'advanced view did not render default low cut');
-    assert(advInit.clarity === '2.5', 'advanced view did not render default clarity');
+    assert(advInit.warmth === '0' && advInit.clarity === '2.5' && advInit.deEsser === '0', 'advanced view did not render voice EQ defaults');
+    assert(advInit.clickBadgeHidden === false, 'click guard live badge should show while live and enabled');
+    assert(advInit.gateBadgeHidden === true, 'residual gate live badge should stay hidden while gateStrength is 0');
+    assert(advInit.deEssBadgeHidden === true, 'de-esser live badge should stay hidden while deEsser is 0');
     assert(advInit.gateStrength === '0' && advInit.gateDisabled === true, 'gate threshold should be disabled while gate strength is 0');
 
     const setAdvRange = async (id, value) => {
@@ -455,8 +498,15 @@ async function main() {
       await sleep(180);
     };
     await setAdvRange('postFilter', 50);
+    await setAdvRange('deReverb', 55);
+    await popup.click('#stereoAmbience');
+    await sleep(180);
     await setAdvRange('lowCut', 160);
+    await setAdvRange('warmth', 2.5);
     await setAdvRange('clarity', 4.5);
+    await setAdvRange('deEsser', 65);
+    await popup.click('#autoLevel');
+    await sleep(180);
     await setAdvRange('cleanupAmount', 60);
     await setAdvRange('cgSensitivity', 3);
     await setAdvRange('cgStrength', 130);
@@ -464,30 +514,112 @@ async function main() {
     await setAdvRange('gateStrength', 40);
     await sleep(300);
 
+    const badgesAfter = await popup.evaluate(() => ({
+      clickBadgeHidden: document.getElementById('clickBadge').hidden,
+      gateBadgeHidden: document.getElementById('gateBadge').hidden,
+      deEssBadgeHidden: document.getElementById('deEssBadge').hidden,
+      agcBadgeHidden: document.getElementById('agcBadge').hidden,
+    }));
+    assert(
+      badgesAfter.clickBadgeHidden === false
+      && badgesAfter.gateBadgeHidden === false
+      && badgesAfter.deEssBadgeHidden === false
+      && badgesAfter.agcBadgeHidden === false,
+      `expected all four live trigger badges visible: ${JSON.stringify(badgesAfter)}`,
+    );
+
+    // Custom presets: save "Podcast", verify chip renders, change warmth, click chip to restore, then delete chip.
+    await popup.type('#presetName', 'Podcast');
+    await popup.click('#savePresetBtn');
+    await popup.waitForFunction(() => document.querySelectorAll('.preset-chip').length === 1, { timeout: 3000 });
+    await setAdvRange('warmth', -2);
+    await popup.click('.preset-chip-apply');
+    await sleep(250);
+    stored = await storageSettings();
+    assert(stored?.warmthDb === 2.5, `custom preset did not restore warmthDb=2.5 (got ${stored?.warmthDb})`);
+    await popup.click('.preset-chip-del');
+    await popup.waitForFunction(() => document.querySelectorAll('.preset-chip').length === 0, { timeout: 3000 });
+
+    // 3-tier profile scopes: Site (127.0.0.1) vs Channel/Path (127.0.0.1/fixture.html) + live SPA auto-switching.
+    await popup.click('.scope-tab[data-scope="site"]');
+    await sleep(250);
+    await setAdvRange('warmth', 4);
+    await sleep(250);
+    const siteStored = await sw.evaluate(async () => (await chrome.storage.local.get('siteProfiles')).siteProfiles);
+    assert(siteStored?.['127.0.0.1']?.warmthDb === 4, `site profile did not persist warmthDb=4: ${JSON.stringify(siteStored)}`);
+
+    // Switch to Channel/Path scope (127.0.0.1/fixture.html), save warmth=-2 specifically for this path.
+    await popup.click('.scope-tab[data-scope="path"]');
+    await sleep(250);
+    await setAdvRange('warmth', -2);
+    await sleep(250);
+    const pathStored = await sw.evaluate(async () => (await chrome.storage.local.get('pathProfiles')).pathProfiles);
+    assert(pathStored?.['127.0.0.1/fixture.html']?.warmthDb === -2, `path profile did not persist warmthDb=-2: ${JSON.stringify(pathStored)}`);
+
+    // Seed a second streamer/path profile (127.0.0.1/streamer-b) and trigger an SPA route change on the live tab.
+    await sw.evaluate(async (defaults) => {
+      const { pathProfiles = {} } = await chrome.storage.local.get('pathProfiles');
+      pathProfiles['127.0.0.1/streamer-b'] = { ...defaults, warmthDb: 5, clarityDb: 6 };
+      await chrome.storage.local.set({ pathProfiles });
+    }, DEFAULTS);
+    await fixture.evaluate(() => history.pushState({}, '', '/streamer-b'));
+    const spaDeadline = Date.now() + 4000;
+    let spaEng = null;
+    while (Date.now() < spaDeadline) {
+      await sleep(150);
+      spaEng = (await offscreen('debug-state'))?.sessions?.[0]?.engine;
+      if (spaEng?.warmthDb === 5 && spaEng?.clarityDb === 6) break;
+    }
+    log('after SPA route switch -> /streamer-b:', JSON.stringify({ warmthDb: spaEng?.warmthDb, clarityDb: spaEng?.clarityDb }));
+    assert(spaEng?.warmthDb === 5 && spaEng?.clarityDb === 6, `SPA navigation did not auto-switch to streamer-b profile: ${JSON.stringify(spaEng)}`);
+
+    // Navigate back to /fixture.html and clear path + site overrides back to Global.
+    await fixture.evaluate(() => history.pushState({}, '', '/fixture.html'));
+    await sleep(300);
+    await popup.click('.scope-tab[data-scope="global"]');
+    await sleep(250);
+    stored = await storageSettings();
+    assert(stored?.warmthDb === 2.5, `returning to Global scope did not restore global warmthDb=2.5 (got ${stored?.warmthDb})`);
+
     stored = await storageSettings();
     eng = (await offscreen('debug-state'))?.sessions?.[0]?.engine;
     log('after advanced tuning:', JSON.stringify({
       stored: {
-        aiModel: stored?.aiModel, postFilter: stored?.postFilter,
-        lowCutHz: stored?.lowCutHz, clarityDb: stored?.clarityDb, cleanupAmount: stored?.cleanupAmount,
-        clickGuardSensitivity: stored?.clickGuardSensitivity, clickGuardStrength: stored?.clickGuardStrength,
-        gateStrength: stored?.gateStrength, gateThresholdDb: stored?.gateThresholdDb,
+        aiModel: stored?.aiModel, postFilter: stored?.postFilter, deReverb: stored?.deReverb,
+        stereoAmbience: stored?.stereoAmbience, autoLevel: stored?.autoLevel,
+        lowCutHz: stored?.lowCutHz, warmthDb: stored?.warmthDb, clarityDb: stored?.clarityDb, deEsser: stored?.deEsser,
+        cleanupAmount: stored?.cleanupAmount, clickGuardSensitivity: stored?.clickGuardSensitivity,
+        clickGuardStrength: stored?.clickGuardStrength, gateStrength: stored?.gateStrength, gateThresholdDb: stored?.gateThresholdDb,
       },
       engine: eng && {
-        aiModel: eng.aiModel, activeAiModel: eng.activeAiModel, postFilter: eng.postFilter,
-        lowCutHz: eng.lowCutHz, highpassHz: +eng.highpassHz?.toFixed(1), clarityDb: eng.clarityDb,
+        aiModel: eng.aiModel, activeAiModel: eng.activeAiModel, postFilter: eng.postFilter, deReverb: eng.deReverb,
+        stereoAmbience: eng.stereoAmbience, autoLevel: eng.autoLevel,
+        lowCutHz: eng.lowCutHz, highpassHz: +eng.highpassHz?.toFixed(1), warmthDb: eng.warmthDb, warmthGain: +eng.warmthGain?.toFixed(1),
+        clarityDb: eng.clarityDb, deEsser: eng.deEsser,
         cleanupAmount: eng.cleanupAmount, dryGain: +eng.dryGain?.toFixed(2), cleanupGain: +eng.cleanupGain?.toFixed(2),
         clickGuardSensitivity: eng.clickGuardSensitivity, clickGuardStrength: eng.clickGuardStrength, clickGuardDepthDb: eng.clickGuardDepthDb,
         gateStrength: eng.gateStrength, gateThresholdDb: eng.gateThresholdDb,
       },
     }));
-    assert(stored?.aiModel === 'studio' && stored?.postFilter === 50, 'Studio AI / postFilter did not persist');
-    assert(eng?.aiModel === 'studio' && eng?.activeAiModel === 'studio' && eng?.postFilter === 50, 'Studio AI / postFilter did not reach the engine');
-    assert(stored?.lowCutHz === 160 && stored?.clarityDb === 4.5, 'low cut / clarity did not persist');
+    assert(stored?.aiModel === 'studio' && stored?.postFilter === 50 && stored?.deReverb === 55 && stored?.stereoAmbience === false && stored?.autoLevel === true, 'Studio AI / deReverb / stereoAmbience / autoLevel did not persist');
+    assert(eng?.aiModel === 'studio' && eng?.activeAiModel === 'studio' && eng?.postFilter === 50 && eng?.deReverb === 55 && eng?.stereoAmbience === false && eng?.autoLevel === true, 'Studio AI / deReverb / stereoAmbience / autoLevel did not reach the engine');
+    assert(stored?.lowCutHz === 160 && stored?.warmthDb === 2.5 && stored?.clarityDb === 4.5 && stored?.deEsser === 65, 'voice EQ settings did not persist');
     assert(stored?.cleanup === true && stored?.cleanupAmount === 60 && stored?.clickGuardSensitivity === 3 && stored?.clickGuardStrength === 130, 'cleanup / click guard values did not persist');
     assert(stored?.gateStrength === 40 && stored?.gateThresholdDb === -50, 'gate values did not persist');
     assert(eng?.lowCutHz === 160 && Math.abs(eng.highpassHz - 160) < 2, 'low cut did not reach the engine high-pass');
+    assert(eng?.warmthDb === 2.5 && Math.abs(eng.warmthGain - 2.5) < 0.2, 'warmth did not reach the warmth EQ');
     assert(eng?.clarityDb === 4.5 && Math.abs(eng.presenceGain - 4.5) < 0.2, 'clarity did not reach the presence EQ');
+    assert(eng?.deEsser === 65, 'de-esser did not reach the engine');
+
+    // Low-latency buffer mode hot-swap (48 ms -> 24 ms).
+    await popup.click('#lowLatency');
+    const llDeadline = Date.now() + 8000;
+    while (Date.now() < llDeadline) {
+      await sleep(200);
+      eng = (await offscreen('debug-state'))?.sessions?.[0]?.engine;
+      if (eng?.activeLowLatency === true) break;
+    }
+    assert(eng?.lowLatency === true && eng?.activeLowLatency === true, `low-latency hot-swap failed: ${JSON.stringify(eng)}`);
     assert(eng?.cleanupAmount === 60 && Math.abs(eng.cleanupGain - 0.6) < 0.03 && Math.abs(eng.dryGain - 0.4) < 0.03, 'cleanup blend did not reach the dry/cleanup paths');
     assert(eng?.clickGuardSensitivity === 3 && eng?.clickGuardStrength === 130 && Math.abs(eng.clickGuardDepthDb - 33.8) < 0.2, 'click guard sensitivity/strength did not reach the engine');
     assert(eng?.gateStrength === 40 && eng?.gateThresholdDb === -50, 'gate settings did not reach the engine');
@@ -512,7 +644,7 @@ async function main() {
     while (Date.now() < resetDeadline) {
       await sleep(200);
       eng = (await offscreen('debug-state'))?.sessions?.[0]?.engine;
-      if (eng?.activeAiModel === 'studio') break;
+      if (eng?.activeAiModel === 'studio' && eng?.activeLowLatency === false) break;
     }
     stored = await storageSettings();
     eng = (await offscreen('debug-state'))?.sessions?.[0]?.engine;
@@ -526,7 +658,11 @@ async function main() {
     assert(eng?.aiModel === 'studio' && eng?.activeAiModel === 'studio' && eng?.postFilter === 75, 'Reset did not restore Studio AI');
     assert(eng?.removal === 100 && eng?.cleanup === true && eng?.clickGuard === true, 'Reset did not reach the audio engine');
     assert(eng?.lowCutHz === 80 && Math.abs(eng.highpassHz - 80) < 2, 'Reset did not restore the low cut');
+    assert(eng?.deReverb === 0 && eng?.lowLatency === false && eng?.autoLevel === false, 'Reset did not restore v2.4 defaults');
+    assert(eng?.stereoAmbience === true, 'Reset did not restore stereo ambience');
+    assert(eng?.warmthDb === 0 && Math.abs(eng.warmthGain) < 0.2, 'Reset did not restore warmth');
     assert(eng?.clarityDb === 2.5 && Math.abs(eng.presenceGain - 2.5) < 0.2, 'Reset did not restore clarity');
+    assert(eng?.deEsser === 0, 'Reset did not turn de-esser back off');
     assert(Math.abs(eng.cleanupGain - 1) < 0.03 && Math.abs(eng.dryGain) < 0.03, 'Reset did not restore the full cleanup blend');
     assert(eng?.clickGuardSensitivity === 3.5 && eng?.clickGuardStrength === 100 && Math.abs(eng.clickGuardDepthDb - 26) < 0.2, 'Reset did not restore click guard defaults');
     assert(eng?.gateStrength === 0 && eng?.gateThresholdDb === -55, 'Reset did not turn the residual gate back off');

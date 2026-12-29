@@ -14,6 +14,8 @@ import { FFT960, WIN_LEN, HOP_SIZE, FREQ_BINS, makeVorbisWindow } from './fft960
 
 const CHANNEL_COUNT = 2;
 const NOISY_ALIGN_HOPS = 4; // DPDFNet-2 48 kHz algorithmic lookahead (40 ms)
+const SIDE_ALIGN_HOPS = NOISY_ALIGN_HOPS + 1; // +1 hop for Vorbis overlap-add synthesis (exact dry latency)
+const REVERB_DELAY_HOPS = 3; // 30 ms direct-sound protection before late-reverb tail estimation
 const WET_STEP_PER_HOP = 0.08;
 const MAX_WAIT_MS = 20;
 
@@ -82,7 +84,21 @@ let draining = false;
 
 let currentWet = 1;
 let targetWet = 1;
-let pfBeta = 0.525; // postFilter 75% -> 0.75 * 0.70
+let stereoDry = true;
+let currentSideGain = 0;
+let pfBeta = 0.525; // postFilter 75% -> 0.525; 75-100% ramps smoothly up to 0.98
+let pfKnee = 0.45;  // postFilter <=75% -> 0.45; 75-100% ramps up to 0.56 for loud harmonic bleed
+let pfFrameConf = 1; // smoothed sparse-bleed confidence damping
+let deReverbAlpha = 0; // deReverb 0–100% -> 0–0.85 late-tail subtraction weight
+
+function setPostFilterParams(pct) {
+  const p = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 75));
+  const extra = Math.max(0, (p - 75) / 25); // 0 at <=75%, 1 at 100%
+  pfBeta = (p / 100) * 0.70 + extra * 0.28;
+  pfKnee = 0.45 + extra * 0.11;
+}
+let perfAvgMs = 0;
+let perfHops = 0;
 
 let pendingOutputFrame = null;
 let pendingOutputOffset = 0;
@@ -100,6 +116,17 @@ const timeFrame = new Float32Array(WIN_LEN);
 const noisyRing = Array.from({ length: NOISY_ALIGN_HOPS }, () => new Float32Array(FREQ_BINS * 2));
 let noisyRingIdx = 0;
 
+// 5-hop delay ring of raw stereo Side channel (0.5*(L-R)) aligned sample-exact with dry Mid
+const sideRing = Array.from({ length: SIDE_ALIGN_HOPS }, () => new Float32Array(HOP_SIZE));
+const delayedSide = new Float32Array(HOP_SIZE);
+let sideRingIdx = 0;
+
+// Late-reverb power estimator (30 ms delayed tail + smoothed per-bin gain)
+const revDelayRing = Array.from({ length: REVERB_DELAY_HOPS }, () => new Float32Array(FREQ_BINS));
+let revDelayIdx = 0;
+const revTail = new Float32Array(FREQ_BINS);
+const revGain = new Float32Array(FREQ_BINS).fill(1);
+
 const stereoInput = new Float32Array(HOP_SIZE * CHANNEL_COUNT);
 const stereoOutput = new Float32Array(HOP_SIZE * CHANNEL_COUNT);
 
@@ -115,11 +142,22 @@ function resetState() {
   specOut.fill(0);
   for (const buf of noisyRing) buf.fill(0);
   noisyRingIdx = 0;
+  for (const buf of sideRing) buf.fill(0);
+  delayedSide.fill(0);
+  sideRingIdx = 0;
+  for (const buf of revDelayRing) buf.fill(0);
+  revDelayIdx = 0;
+  revTail.fill(0);
+  revGain.fill(1);
+  pfFrameConf = 1;
+  perfAvgMs = 0;
+  perfHops = 0;
   stereoInput.fill(0);
   stereoOutput.fill(0);
   pendingOutputFrame = null;
   pendingOutputOffset = 0;
   currentWet = targetWet;
+  currentSideGain = stereoDry ? (1 - targetWet) : 0;
   if (initStateTemplate) {
     rnnState = new Float32Array(initStateTemplate);
   }
@@ -175,7 +213,8 @@ function flushPendingOutput() {
   return false;
 }
 
-async function processHop() {
+async function processHop(trackPerf = true) {
+  const t0 = trackPerf ? performance.now() : 0;
   // Smoothly ramp wet/dry mix across 10 ms hops.
   if (currentWet !== targetWet) {
     const delta = targetWet - currentWet;
@@ -183,12 +222,19 @@ async function processHop() {
   }
 
   // Shift sliding 960-sample analysis window by one 480-sample hop.
-  // ClearStream's input is already downmixed to mono (L === R), so average L/R safely.
+  // Process Mid = 0.5*(L+R) through the neural net; delay Side = 0.5*(L-R)
+  // sample-exact so dry ambience keeps its original stereo width below 100% removal.
   inWindow.copyWithin(0, HOP_SIZE);
+  const sideSlot = sideRing[sideRingIdx];
   for (let i = 0; i < HOP_SIZE; i++) {
     const base = i * CHANNEL_COUNT;
-    inWindow[HOP_SIZE + i] = 0.5 * (stereoInput[base] + stereoInput[base + 1]);
+    const l = stereoInput[base];
+    const r = stereoInput[base + 1];
+    inWindow[HOP_SIZE + i] = 0.5 * (l + r);
+    delayedSide[i] = sideSlot[i];
+    sideSlot[i] = 0.5 * (l - r);
   }
+  sideRingIdx = (sideRingIdx + 1) % SIDE_ALIGN_HOPS;
 
   for (let i = 0; i < WIN_LEN; i++) windowed[i] = inWindow[i] * vorbisWin[i];
   fft.rfft(windowed, specIn);
@@ -212,10 +258,49 @@ async function processHop() {
   const nextState = outputs[outStateName].data;
   rnnState.set(nextState);
 
-  // Perceptual spectral post-filter + phase-aligned wet/dry blend.
+  // Perceptual spectral post-filter + sparse-bleed frame damping + optional
+  // late-reverb suppression + phase-aligned wet/dry blend.
   const beta = pfBeta;
+  const knee = pfKnee;
+  const revAlpha = deReverbAlpha;
+  const revSlot = revDelayRing[revDelayIdx];
+  revDelayIdx = (revDelayIdx + 1) % REVERB_DELAY_HOPS;
   const wet = currentWet;
   const dry = 1 - wet;
+
+  // Compute speech-band (150–4200 Hz, bins 3..84) retention and active-bin density
+  // so isolated harmonic bleed (e.g. jazz sax/guitar notes during pauses where >98%
+  // of input power was rejected) gets cleanly damped without touching real speech.
+  let frameScale = 1;
+  if (beta > 0) {
+    let speechInPow = 0;
+    let speechOutPow = 0;
+    let activeBins = 0;
+    const binLo = 3;
+    const binHi = 84;
+    for (let k = binLo; k <= binHi; k++) {
+      const idx = k << 1;
+      const nP = prevNoisy[idx] * prevNoisy[idx] + prevNoisy[idx + 1] * prevNoisy[idx + 1];
+      const eP = enhData[idx] * enhData[idx] + enhData[idx + 1] * enhData[idx + 1];
+      speechInPow += nP;
+      speechOutPow += eP;
+      if (nP > 1e-9 && eP > nP * 0.27) activeBins++; // gain > 0.52
+    }
+    const frameGain = Math.sqrt(speechOutPow / (speechInPow + 1e-10));
+    const activeFrac = activeBins / (binHi - binLo + 1);
+    let targetConf = 1;
+    if (speechInPow > 1e-7 && frameGain < 0.14 && activeFrac < 0.10) {
+      const gNorm = Math.max(frameGain / 0.14, 0.05);
+      targetConf = Math.max(0.10, Math.pow(gNorm, beta * 0.95));
+    }
+    // Instant attack on voice onset (0.65), smooth release into pauses (0.28).
+    const cAlpha = targetConf > pfFrameConf ? 0.65 : 0.28;
+    pfFrameConf += (targetConf - pfFrameConf) * cAlpha;
+    frameScale = pfFrameConf;
+  } else {
+    pfFrameConf = 1;
+  }
+
   for (let k = 0; k < FREQ_BINS; k++) {
     const idx = k << 1;
     const eRe = enhData[idx];
@@ -229,12 +314,28 @@ async function processHop() {
       const magIn = Math.hypot(nRe, nIm);
       const magOut = Math.hypot(eRe, eIm);
       const g = Math.min(1, magOut / (magIn + 1e-7));
-      if (g < 0.45) {
-        const ratio = Math.max(g / 0.45, 1e-4);
-        const scale = Math.pow(ratio, beta);
+      let scale = frameScale;
+      if (g < knee) {
+        const ratio = Math.max(g / knee, 1e-4);
+        scale *= Math.pow(ratio, beta);
+      }
+      if (scale < 0.999) {
         pRe = eRe * scale;
         pIm = eIm * scale;
       }
+    }
+
+    const mag2 = pRe * pRe + pIm * pIm;
+    const oldPow = revSlot[k];
+    revSlot[k] = mag2;
+    revTail[k] = 0.84 * revTail[k] + 0.16 * oldPow;
+    if (revAlpha > 0) {
+      const targetG = Math.sqrt(Math.max(0.06, Math.min(1, (mag2 - revAlpha * revTail[k]) / (mag2 + 1e-10))));
+      revGain[k] = 0.45 * revGain[k] + 0.55 * targetG;
+      pRe *= revGain[k];
+      pIm *= revGain[k];
+    } else if (revGain[k] !== 1) {
+      revGain[k] = 1;
     }
 
     specOut[idx] = dry * nRe + wet * pRe;
@@ -246,16 +347,32 @@ async function processHop() {
   // Vorbis synthesis window + 50% overlap-add (COLA: w[n]^2 + w[n+480]^2 === 1).
   for (let i = 0; i < WIN_LEN; i++) outOverlap[i] += timeFrame[i] * vorbisWin[i];
 
-  // Emit committed 480-sample hop as dual-mono stereo.
+  // Emit committed 480-sample hop: mono isolated speech + optional stereo dry Side.
+  const targetSideGain = stereoDry ? (1 - currentWet) : 0;
+  if (currentSideGain !== targetSideGain) {
+    const delta = targetSideGain - currentSideGain;
+    currentSideGain += Math.max(-WET_STEP_PER_HOP, Math.min(WET_STEP_PER_HOP, delta));
+  }
+  const sideMix = currentSideGain > 1e-6 ? currentSideGain : 0;
   for (let i = 0; i < HOP_SIZE; i++) {
-    const v = outOverlap[i];
+    const mid = outOverlap[i];
+    const side = sideMix > 0 ? delayedSide[i] * sideMix : 0;
     const base = i * CHANNEL_COUNT;
-    stereoOutput[base] = v;
-    stereoOutput[base + 1] = v;
+    stereoOutput[base] = mid + side;
+    stereoOutput[base + 1] = mid - side;
   }
 
   outOverlap.copyWithin(0, HOP_SIZE);
   outOverlap.fill(0, HOP_SIZE);
+
+  if (trackPerf) {
+    const dt = performance.now() - t0;
+    perfAvgMs = perfAvgMs === 0 ? dt : perfAvgMs * 0.9 + dt * 0.1;
+    if (++perfHops >= 50) {
+      perfHops = 0;
+      self.postMessage({ type: 'PERF', avgMs: +perfAvgMs.toFixed(2), budgetMs: 10 });
+    }
+  }
   return stereoOutput;
 }
 
@@ -325,14 +442,17 @@ self.onmessage = async (event) => {
         rawWritePtr = new Int32Array(data.rawSab, 0, 1);
         currentWet = Math.max(0, Math.min(1, (data.suppressionLevel ?? 100) / 100));
         targetWet = currentWet;
-        const pfPct = Math.max(0, Math.min(100, Number(data.postFilter ?? 75)));
-        pfBeta = (pfPct / 100) * 0.70;
+        stereoDry = data.stereoAmbience !== false;
+        currentSideGain = stereoDry ? (1 - targetWet) : 0;
+        setPostFilterParams(data.postFilter ?? 75);
+        const revPct = Math.max(0, Math.min(100, Number(data.deReverb ?? 0)));
+        deReverbAlpha = (revPct / 100) * 0.85;
 
         await ensureSession(data.modelUrl, data.initStateUrl);
         resetState();
 
         // Warm up 3 silent frames so WASM JIT tiers up before live audio starts.
-        for (let i = 0; i < 3; i++) await processHop();
+        for (let i = 0; i < 3; i++) await processHop(false);
         resetState();
 
         startProcessing();
@@ -348,8 +468,16 @@ self.onmessage = async (event) => {
       break;
     }
     case 'set_post_filter': {
-      const pct = Number.isFinite(data.postFilter) ? Math.max(0, Math.min(100, data.postFilter)) : 75;
-      pfBeta = (pct / 100) * 0.70;
+      setPostFilterParams(data.postFilter);
+      break;
+    }
+    case 'set_de_reverb': {
+      const pct = Number.isFinite(data.deReverb) ? Math.max(0, Math.min(100, data.deReverb)) : 0;
+      deReverbAlpha = (pct / 100) * 0.85;
+      break;
+    }
+    case 'set_stereo_ambience': {
+      stereoDry = data.enabled !== false;
       break;
     }
     case 'RESET_BUFFERS': {

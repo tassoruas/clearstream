@@ -119,6 +119,8 @@ async function main() {
       durationSec: window.guardFixture.durationSec,
       speechSegments: window.guardFixture.speechSegments,
       clicks: window.guardFixture.clicks,
+      rapidClicks: window.guardFixture.rapidClicks,
+      midSpeechClick: window.guardFixture.midSpeechClick,
       inputF32Base64: window.guardFixture.inputF32Base64,
     }));
     const inputBytes = Buffer.from(fixture.inputF32Base64, 'base64');
@@ -128,60 +130,123 @@ async function main() {
     const takes = {};
     for (const [label, enabled] of [['off', false], ['on', true]]) {
       const t0 = Date.now();
-      const res = await page.evaluate((en) => window.runGuardTake({ enabled: en, seconds: 5.35 }), enabled);
+      const res = await page.evaluate((en) => window.runGuardTake({ enabled: en, seconds: 6.35 }), enabled);
       assert(res.sampleRate === 48000, `guard ran at ${res.sampleRate} Hz`);
       assert(res.bytes > 15000, `recording is suspiciously small (${res.bytes} bytes)`);
       const webm = path.join(ARTIFACTS, `clickguard-${label}.webm`);
       fs.writeFileSync(webm, Buffer.from(res.base64, 'base64'));
       const rec = decodeMono(webm, path.join(ARTIFACTS, `clickguard-${label}.f32`));
-      takes[label] = { rec, tookSec: (Date.now() - t0) / 1000 };
+      takes[label] = { rec, tookSec: (Date.now() - t0) / 1000, maxTelemetryDb: res.maxTelemetryDb };
     }
 
-    const align = alignRecordingToSpeech(takes.off.rec, input, SR);
-    log('align:', JSON.stringify({ d: align.d, envelopeScore: +align.envelopeScore.toFixed(3), fineScore: +align.fineScore.toFixed(3) }));
-    assert(align.envelopeScore > 0.8, `could not align the recorded take to the test signal (score ${align.envelopeScore.toFixed(3)})`);
-    const d = align.d;
+    const alignOff = alignRecordingToSpeech(takes.off.rec, input, SR);
+    assert(alignOff.envelopeScore > 0.8, `could not align the off take to the test signal (${alignOff.envelopeScore.toFixed(3)})`);
+    const dOff = alignOff.d;
+    // Align `on` directly to `off` over a clean steady mid-speech slice (0.85–1.10 s)
+    // so MediaRecorder startup jitter doesn't misalign short 2 ms click windows.
+    let bestShift = 0;
+    let bestCorr = -1;
+    const refA = dOff + Math.round(0.85 * SR);
+    const refB = dOff + Math.round(1.10 * SR);
+    for (let s = -1500; s <= 1500; s++) {
+      let dot = 0, n1 = 0, n2 = 0;
+      for (let i = refA; i < refB; i += 4) {
+        const a = takes.off.rec[i] || 0;
+        const b = takes.on.rec[i + s] || 0;
+        dot += a * b;
+        n1 += a * a;
+        n2 += b * b;
+      }
+      const c = dot / (Math.sqrt(n1 * n2) + 1e-12);
+      if (c > bestCorr) { bestCorr = c; bestShift = s; }
+    }
+    const dOn = dOff + bestShift;
+    log('align:', JSON.stringify({ dOff, dOn, shift: bestShift, speechCorr: +bestCorr.toFixed(4), envelopeScore: +alignOff.envelopeScore.toFixed(3) }));
+    assert(bestCorr > 0.95, `could not lock on-take alignment to off-take (corr ${bestCorr.toFixed(4)})`);
 
     const clicks = fixture.clicks.map((c) => {
-      const center = d + Math.round(c.timeSec * SR);
-      const from = center - Math.round(0.005 * SR);
-      const to = center + Math.round(0.045 * SR);
-      const offPeak = peak(takes.off.rec, from, to);
-      const onPeak = peak(takes.on.rec, from, to);
+      const aOff = dOff + Math.round(c.timeSec * SR);
+      const aOn = dOn + Math.round(c.timeSec * SR);
+      const pre = Math.round(0.005 * SR);
+      const post = Math.round(0.045 * SR);
+      const offPeak = peak(takes.off.rec, aOff - pre, aOff + post);
+      const onPeak = peak(takes.on.rec, aOn - pre, aOn + post);
       return { ...c, guardOffPeak: +offPeak.toFixed(4), guardOnPeak: +onPeak.toFixed(4), attenuationDb: +db(onPeak / (offPeak + 1e-12)).toFixed(1) };
     });
     const meanAtt = clicks.reduce((a, c) => a + c.attenuationDb, 0) / clicks.length;
     const worstAtt = Math.max(...clicks.map((c) => c.attenuationDb));
     log('clicks:', JSON.stringify({ meanDb: +meanAtt.toFixed(1), worstDb: +worstAtt.toFixed(1), each: clicks.map((c) => c.attenuationDb) }));
 
+    // Rapid typing burst (4 clicks spaced 55 ms apart — verifies baseline freeze).
+    const rapidClicks = fixture.rapidClicks.map((c) => {
+      const aOff = dOff + Math.round(c.timeSec * SR);
+      const aOn = dOn + Math.round(c.timeSec * SR);
+      const pre = Math.round(0.004 * SR);
+      const post = Math.round(0.035 * SR);
+      const offPeak = peak(takes.off.rec, aOff - pre, aOff + post);
+      const onPeak = peak(takes.on.rec, aOn - pre, aOn + post);
+      return { ...c, guardOffPeak: +offPeak.toFixed(4), guardOnPeak: +onPeak.toFixed(4), attenuationDb: +db(onPeak / (offPeak + 1e-12)).toFixed(1) };
+    });
+    const worstRapid = Math.max(...rapidClicks.map((c) => c.attenuationDb));
+    log('rapid typing:', JSON.stringify({ worstDb: +worstRapid.toFixed(1), each: rapidClicks.map((c) => c.attenuationDb) }));
+
+    // Mid-speech click (2.70 s, inside active 2.45–2.95 s speech): measure >2 kHz click
+    // peak attenuation via 1st-diff high-pass vs <950 Hz vocal body preservation.
+    const hpPeak = (arr, from, to) => {
+      let p = 0;
+      const a = Math.max(1, from), b = Math.min(arr.length, to);
+      for (let i = a; i < b; i++) p = Math.max(p, Math.abs(arr[i] - arr[i - 1]));
+      return p;
+    };
+    const msOffAt = dOff + Math.round(fixture.midSpeechClick.timeSec * SR);
+    const msOnAt = dOn + Math.round(fixture.midSpeechClick.timeSec * SR);
+    const msOffHi = hpPeak(takes.off.rec, msOffAt - Math.round(0.002 * SR), msOffAt + Math.round(0.006 * SR));
+    const msOnHi = hpPeak(takes.on.rec, msOnAt - Math.round(0.002 * SR), msOnAt + Math.round(0.006 * SR));
+    const midSpeechClickAttDb = +(db(msOnHi) - db(msOffHi)).toFixed(1);
+    const [msA, msB] = fixture.midSpeechClick.speechSegment;
+    const msBodyOff = rms(takes.off.rec, dOff + Math.round((msA + 0.05) * SR), dOff + Math.round((msB - 0.05) * SR));
+    const msBodyOn = rms(takes.on.rec, dOn + Math.round((msA + 0.05) * SR), dOn + Math.round((msB - 0.05) * SR));
+    const midSpeechBodyDeltaDb = +(db(msBodyOn) - db(msBodyOff)).toFixed(2);
+    log('mid-speech click:', JSON.stringify({ hiClickAttDb: midSpeechClickAttDb, speechBodyDeltaDb: midSpeechBodyDeltaDb }));
+
     let speechOff = 0, speechOn = 0;
     const speechRows = [];
     for (const [a, b] of fixture.speechSegments) {
-      const from = d + Math.round(a * SR), to = d + Math.round(b * SR);
-      const rOff = rms(takes.off.rec, from, to), rOn = rms(takes.on.rec, from, to);
-      speechOff += rOff * rOff * (to - from);
-      speechOn += rOn * rOn * (to - from);
+      const aS = Math.round(a * SR), bS = Math.round(b * SR);
+      const rOff = rms(takes.off.rec, dOff + aS, dOff + bS);
+      const rOn = rms(takes.on.rec, dOn + aS, dOn + bS);
+      speechOff += rOff * rOff * (bS - aS);
+      speechOn += rOn * rOn * (bS - aS);
       speechRows.push({ segment: [a, b], offRms: +db(rOff).toFixed(2), onRms: +db(rOn).toFixed(2), deltaDb: +(db(rOn) - db(rOff)).toFixed(2) });
     }
     const speechDeltaDb = 10 * Math.log10((speechOn + 1e-20) / (speechOff + 1e-20));
     log('speech:', JSON.stringify({ deltaDb: +speechDeltaDb.toFixed(2), segments: speechRows.map((s) => s.deltaDb) }));
+    log('telemetry:', JSON.stringify({ offMaxDb: +takes.off.maxTelemetryDb.toFixed(1), onMaxDb: +takes.on.maxTelemetryDb.toFixed(1) }));
 
     assert(clicks.every((c) => c.guardOffPeak > 0.01), 'a test click did not survive to the guard input');
     assert(meanAtt <= -15, `click guard mean attenuation only ${meanAtt.toFixed(1)} dB`);
     assert(worstAtt <= -10, `click guard left a click at ${worstAtt.toFixed(1)} dB`);
-    assert(speechDeltaDb >= -1.5 && speechDeltaDb <= 0.5, `speech level moved ${speechDeltaDb.toFixed(2)} dB`);
-    assert(speechRows.every((s) => s.deltaDb >= -2.0), 'a speech segment lost more than 2 dB');
+    assert(worstRapid <= -15, `rapid typing burst missed a consecutive click (worst ${worstRapid.toFixed(1)} dB)`);
+    assert(midSpeechClickAttDb <= -12, `mid-speech click high-band attenuation only ${midSpeechClickAttDb.toFixed(1)} dB`);
+    assert(midSpeechBodyDeltaDb >= -2.5, `mid-speech ducking punched a hole in speech body (${midSpeechBodyDeltaDb.toFixed(2)} dB)`);
+    assert(speechDeltaDb >= -1.0 && speechDeltaDb <= 0.5, `speech level moved ${speechDeltaDb.toFixed(2)} dB`);
+    assert(speechRows.every((s) => s.deltaDb >= -1.5), 'a clean speech segment lost more than 1.5 dB');
+    assert(takes.off.maxTelemetryDb === 0, 'click guard emitted telemetry while disabled');
+    assert(takes.on.maxTelemetryDb >= 15, `click guard telemetry max too low (${takes.on.maxTelemetryDb.toFixed(1)} dB)`);
     assert(pageErrors.length === 0, `page errors: ${pageErrors.join(' | ')}`);
 
     fs.writeFileSync(path.join(ARTIFACTS, 'clickguard-metrics.json'), JSON.stringify({
       generatedAt: new Date().toISOString(),
-      signal: 'tests/clickguard-harness.html (speech-like syllables + 7 synthesized keyboard/mouse clicks)',
+      signal: 'tests/clickguard-harness.html (speech + isolated clicks + rapid typing burst + mid-speech click)',
       clickAttenuation: { meanDb: +meanAtt.toFixed(1), worstDb: +worstAtt.toFixed(1), clicks },
+      rapidTyping: { worstDb: +worstRapid.toFixed(1), clicks: rapidClicks },
+      midSpeechClick: { hiClickAttDb: midSpeechClickAttDb, speechBodyDeltaDb: midSpeechBodyDeltaDb },
       speech: { deltaDb: +speechDeltaDb.toFixed(2), segments: speechRows },
+      telemetry: { offMaxDb: +takes.off.maxTelemetryDb.toFixed(1), onMaxDb: +takes.on.maxTelemetryDb.toFixed(1) },
       tookSec: { off: +takes.off.tookSec.toFixed(1), on: +takes.on.tookSec.toFixed(1) },
     }, null, 2) + '\n');
 
-    log('PASS — click guard worklet: clicks ducked, speech kept, deterministic 10 ms look-ahead.');
+    log('PASS — Click Guard v2 worklet: isolated clicks, rapid typing, mid-speech split-band ducking, clean speech & telemetry verified.');
     log(`artifacts: ${ARTIFACTS}`);
   } catch (err) {
     console.error('[clickguard] FAIL:', err.stack || err.message);

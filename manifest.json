@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ClearStream — AI Speech & Noise Filter",
   "short_name": "ClearStream",
-  "version": "2.0.0",
+  "version": "2.5.1",
   "description": "Hear the voice, not the noise. On-device 48 kHz AI speech isolation and noise cancellation for any browser tab.",
   "homepage_url": "https://github.com/tassoruas/clearstream",
   "minimum_chrome_version": "116",

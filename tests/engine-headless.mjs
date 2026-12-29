@@ -220,6 +220,58 @@ async function main() {
     assert(def.aiModel === 'studio', 'default take did not use Studio AI (DPDFNet-2)');
     assert(def.clickGuard === true, 'default take did not enable the click guard');
     assert(def.engineDebug?.clickGuardMakeup === 1, 'click guard makeup should stay at unity');
+
+    // Verify CPU perf telemetry is reporting on Studio AI.
+    assert(def.engineDebug?.perf?.budgetMs === 10 && def.engineDebug?.perf?.avgMs > 0, `expected Studio AI perf telemetry, got ${JSON.stringify(def.engineDebug?.perf)}`);
+
+    // Verify Stereo Dry-Mix Preservation (including with GTCRN Extra cleanup ON!) + A/B Bypass.
+    const stereoChecks = [
+      { label: 'studio-stereo-on', aiModel: 'studio', removal: 65, cleanup: false, stereoAmbience: true, bypass: false, expectStereo: true },
+      { label: 'studio-stereo-gtcrn-on', aiModel: 'studio', removal: 65, cleanup: true, stereoAmbience: true, bypass: false, expectStereo: true },
+      { label: 'studio-stereo-off', aiModel: 'studio', removal: 65, cleanup: false, stereoAmbience: false, bypass: false, expectStereo: false },
+      { label: 'lite-stereo-on', aiModel: 'lite', removal: 65, cleanup: false, stereoAmbience: true, bypass: false, expectStereo: true },
+      { label: 'lite-stereo-off', aiModel: 'lite', removal: 65, cleanup: false, stereoAmbience: false, bypass: false, expectStereo: false },
+      { label: 'bypass-stereo', aiModel: 'studio', removal: 100, cleanup: true, stereoAmbience: false, bypass: true, expectStereo: true },
+    ];
+    for (const sc of stereoChecks) {
+      const res = await page.evaluate((c) => window.runTake(c), {
+        aiModel: sc.aiModel,
+        removal: sc.removal,
+        stereoAmbience: sc.stereoAmbience,
+        cleanup: sc.cleanup,
+        clickGuard: true,
+        bypass: sc.bypass,
+        deReverb: sc.label === 'studio-stereo-on' ? 50 : 0,
+        lowLatency: sc.label === 'lite-stereo-on',
+        seconds: 2.2,
+        syntheticStereo: true,
+      });
+      const webm = path.join(ARTIFACTS, `headless-${sc.label}.webm`);
+      fs.writeFileSync(webm, Buffer.from(res.base64, 'base64'));
+      const decoded = decodeStereo(webm, path.join(ARTIFACTS, `headless-${sc.label}.f32`));
+      log(`${sc.label}:`, JSON.stringify({ sideRmsDb: +decoded.sideRmsDb.toFixed(1), expectStereo: sc.expectStereo, bypassed: res.debug?.bypassed, activeLowLatency: res.debug?.activeLowLatency }));
+      if (sc.expectStereo) {
+        assert(decoded.sideRmsDb > -32, `${sc.label}: expected preserved stereo, got side ${decoded.sideRmsDb.toFixed(1)} dB`);
+      } else {
+        assert(decoded.sideRmsDb <= -55, `${sc.label}: expected mono when stereoAmbience=false, got side ${decoded.sideRmsDb.toFixed(1)} dB`);
+      }
+      if (sc.bypass) assert(res.debug?.bypassed === true, 'bypass flag not reported');
+    }
+
+    // Verify on-device Auto-Tune against real mix.wav audio.
+    const tuneTake = await page.evaluate(() => window.runTake({
+      aiModel: 'studio',
+      cleanup: true,
+      clickGuard: true,
+      asset: 'assets/mix.wav',
+      seconds: 3.0,
+      runAutoTuneMs: 1600,
+    }));
+    log('auto-tune on mix.wav:', JSON.stringify(tuneTake.autoTuneResult));
+    assert(tuneTake.autoTuneResult?.ok === true, `auto-tune failed on real speech+music: ${JSON.stringify(tuneTake.autoTuneResult)}`);
+    assert(tuneTake.autoTuneResult?.settings?.removal === 100, 'auto-tune should set removal=100 on music+speech mix');
+    assert(Array.isArray(tuneTake.autoTuneResult?.tags) && tuneTake.autoTuneResult.tags.length >= 1, 'auto-tune should return diagnostic tags');
+
     assert(pageErrors.length === 0, `page errors: ${pageErrors.join(' | ')}`);
 
     fs.writeFileSync(path.join(ARTIFACTS, 'headless-metrics.json'), JSON.stringify({

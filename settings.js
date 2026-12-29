@@ -37,11 +37,17 @@ export const PRESETS = Object.freeze({
 export const DEFAULTS = Object.freeze({
   aiModel: 'studio', // 'studio' (DPDFNet-2 48 kHz HR) or 'lite' (FastEnhancer_S)
   postFilter: 75, // 0–100 % Studio AI perceptual spectral post-filter (polishes noise/fan/music floor)
+  deReverb: 0, // 0–100 % Studio AI spectral late-reverb tail reduction (0 = off)
+  lowLatency: false, // 24 ms prefill buffer instead of 48 ms for tighter lip-sync
   removal: 100, // 0–100: how much of the speech-isolated signal replaces the original mix
   cleanup: true, // optional GTCRN second pass: removes lingering speech-like music
   clickGuard: true, // look-ahead transient ducker: softens keyboard, mouse and other clicks
+  autoLevel: false, // speech-gated AGC / Night mode: smooths quiet vs loud volume swings
   boost: 100, // 0–200 % output gain (0 mutes, 100 is the midpoint)
+  stereoAmbience: true, // preserve stereo width of the dry mix below 100 % Music removal
+  warmthDb: 0, // −4…+6 dB vocal body EQ around 180 Hz
   clarityDb: 2.5, // 0–8 dB presence lift around 3 kHz
+  deEsser: 0, // 0–100 % dynamic sibilance control around 6.8 kHz (0 = off; 100 % = up to 12 dB cut)
   lowCutHz: 80, // 40–240 Hz high-pass: trims rumble/bass strings, at the cost of voice warmth
   cleanupAmount: 100, // 0–100 % blend of the GTCRN second pass (when cleanup is on)
   clickGuardSensitivity: 3.5, // 2.8–5.0 × over the 40 ms level before a transient triggers
@@ -52,9 +58,12 @@ export const DEFAULTS = Object.freeze({
 
 export const LIMITS = Object.freeze({
   postFilter: Object.freeze({ min: 0, max: 100 }),
+  deReverb: Object.freeze({ min: 0, max: 100 }),
   removal: Object.freeze({ min: 0, max: 100 }),
   boost: Object.freeze({ min: 0, max: 200 }),
+  warmthDb: Object.freeze({ min: -4, max: 6 }),
   clarityDb: Object.freeze({ min: 0, max: 8 }),
+  deEsser: Object.freeze({ min: 0, max: 100 }),
   lowCutHz: Object.freeze({ min: 40, max: 240 }),
   cleanupAmount: Object.freeze({ min: 0, max: 100 }),
   clickGuardSensitivity: Object.freeze({ min: 2.8, max: 5.0 }),
@@ -75,7 +84,13 @@ export const LIMITS = Object.freeze({
 //  v6 (ClearStream 2.0): upgrades the primary speech engine to Studio AI
 //     (DPDFNet-2 48 kHz HR + perceptual post-filter), keeping all existing
 //     user tuning and offering Lite AI (FastEnhancer) as an option.
-export const SETTINGS_VERSION = 6;
+//  v7 (ClearStream 2.2): adds stereo dry-mix preservation (on by default),
+//     vocal warmth EQ and dynamic de-esser (both neutral/off by default).
+//  v8 (ClearStream 2.4): adds spectral de-reverb, low-latency buffer mode, and
+//     speech-gated auto-leveler (all neutral/off by default).
+export const SETTINGS_VERSION = 8;
+
+export const MAX_CUSTOM_PRESETS = 8;
 
 const clamp = (value, min, max, fallback) => {
   const n = Number(value);
@@ -89,11 +104,17 @@ export function normalizeSettings(input = {}) {
   return {
     aiModel,
     postFilter: Math.round(clamp(src.postFilter, LIMITS.postFilter.min, LIMITS.postFilter.max, DEFAULTS.postFilter)),
+    deReverb: Math.round(clamp(src.deReverb, LIMITS.deReverb.min, LIMITS.deReverb.max, DEFAULTS.deReverb)),
+    lowLatency: typeof src.lowLatency === 'boolean' ? src.lowLatency : DEFAULTS.lowLatency,
     removal: Math.round(clamp(src.removal, LIMITS.removal.min, LIMITS.removal.max, DEFAULTS.removal)),
     cleanup: typeof src.cleanup === 'boolean' ? src.cleanup : DEFAULTS.cleanup,
     clickGuard: typeof src.clickGuard === 'boolean' ? src.clickGuard : DEFAULTS.clickGuard,
+    autoLevel: typeof src.autoLevel === 'boolean' ? src.autoLevel : DEFAULTS.autoLevel,
     boost: Math.round(clamp(src.boost, LIMITS.boost.min, LIMITS.boost.max, DEFAULTS.boost) / 5) * 5,
+    stereoAmbience: typeof src.stereoAmbience === 'boolean' ? src.stereoAmbience : DEFAULTS.stereoAmbience,
+    warmthDb: Math.round(clamp(src.warmthDb, LIMITS.warmthDb.min, LIMITS.warmthDb.max, DEFAULTS.warmthDb) * 2) / 2,
     clarityDb: Math.round(clamp(src.clarityDb, LIMITS.clarityDb.min, LIMITS.clarityDb.max, DEFAULTS.clarityDb) * 10) / 10,
+    deEsser: Math.round(clamp(src.deEsser, LIMITS.deEsser.min, LIMITS.deEsser.max, DEFAULTS.deEsser)),
     lowCutHz: Math.round(clamp(src.lowCutHz, LIMITS.lowCutHz.min, LIMITS.lowCutHz.max, DEFAULTS.lowCutHz)),
     cleanupAmount: Math.round(clamp(src.cleanupAmount, LIMITS.cleanupAmount.min, LIMITS.cleanupAmount.max, DEFAULTS.cleanupAmount)),
     clickGuardSensitivity: Math.round(clamp(src.clickGuardSensitivity, LIMITS.clickGuardSensitivity.min, LIMITS.clickGuardSensitivity.max, DEFAULTS.clickGuardSensitivity) * 10) / 10,
@@ -101,6 +122,153 @@ export function normalizeSettings(input = {}) {
     gateStrength: Math.round(clamp(src.gateStrength, LIMITS.gateStrength.min, LIMITS.gateStrength.max, DEFAULTS.gateStrength)),
     gateThresholdDb: Math.round(clamp(src.gateThresholdDb, LIMITS.gateThresholdDb.min, LIMITS.gateThresholdDb.max, DEFAULTS.gateThresholdDb)),
   };
+}
+
+const TWITCH_NON_CHANNEL = new Set([
+  'directory', 'downloads', 'jobs', 'p', 'settings', 'subscriptions',
+  'inventory', 'drops', 'wallet', 'search', 'following', 'browse', 'turbo',
+]);
+const KICK_NON_CHANNEL = new Set([
+  'browse', 'categories', 'following', 'search', 'dashboard', 'settings',
+  'transactions', 'terms', 'privacy', 'community-guidelines',
+]);
+const X_NON_USER = new Set([
+  'home', 'explore', 'notifications', 'messages', 'search', 'settings', 'i', 'compose',
+]);
+
+export function normalizeHostname(urlOrHost = '') {
+  if (!urlOrHost || typeof urlOrHost !== 'string') return '';
+  try {
+    const u = urlOrHost.includes('://') ? new URL(urlOrHost) : new URL(`https://${urlOrHost}`);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    let host = u.hostname.toLowerCase().replace(/^www\./, '');
+    if (host === 'm.twitch.tv') host = 'twitch.tv';
+    if (host === 'm.youtube.com' || host === 'youtu.be') host = 'youtube.com';
+    return host;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Derive both whole-site (`host`) and channel/path (`pathKey`) profile scopes
+ * from a tab URL with zero page access / zero extra permissions.
+ *  - twitch.tv/shroud/videos  -> host: "twitch.tv", pathKey: "twitch.tv/shroud"
+ *  - kick.com/xqc             -> host: "kick.com",  pathKey: "kick.com/xqc"
+ *  - youtube.com/@channel/... -> host: "youtube.com", pathKey: "youtube.com/@channel"
+ *  - youtube.com/watch?v=ID   -> host: "youtube.com", pathKey: "youtube.com/watch?v=ID"
+ *  - general sites            -> host + first 1–2 path segments
+ */
+export function parseUrlScopes(url = '') {
+  if (!url || typeof url !== 'string') return { host: '', pathKey: '', pathLabel: '' };
+  let u;
+  try {
+    u = url.includes('://') ? new URL(url) : new URL(`https://${url}`);
+  } catch {
+    return { host: '', pathKey: '', pathLabel: '' };
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    return { host: '', pathKey: '', pathLabel: '' };
+  }
+  const rawHost = u.hostname.toLowerCase().replace(/^www\./, '');
+  const host = rawHost === 'm.twitch.tv'
+    ? 'twitch.tv'
+    : (rawHost === 'm.youtube.com' || rawHost === 'youtu.be')
+      ? 'youtube.com'
+      : rawHost;
+  const segs = u.pathname.split('/').filter(Boolean);
+
+  if (rawHost === 'youtu.be' && segs[0]) {
+    const vid = segs[0].slice(0, 20);
+    return { host, pathKey: `youtube.com/watch?v=${vid}`, pathLabel: `video ${vid.slice(0, 11)}` };
+  }
+
+  if (host === 'twitch.tv') {
+    const first = (segs[0] || '').toLowerCase();
+    if (!first || TWITCH_NON_CHANNEL.has(first)) return { host, pathKey: '', pathLabel: '' };
+    if (first === 'videos' && segs[1]) {
+      const id = segs[1].toLowerCase();
+      return { host, pathKey: `twitch.tv/videos/${id}`, pathLabel: `twitch.tv/videos/${id}` };
+    }
+    return { host, pathKey: `twitch.tv/${first}`, pathLabel: `twitch.tv/${first}` };
+  }
+
+  if (host === 'kick.com') {
+    const first = (segs[0] || '').toLowerCase();
+    if (!first || KICK_NON_CHANNEL.has(first)) return { host, pathKey: '', pathLabel: '' };
+    return { host, pathKey: `kick.com/${first}`, pathLabel: `kick.com/${first}` };
+  }
+
+  if (host === 'youtube.com') {
+    const first = segs[0] || '';
+    const firstLow = first.toLowerCase();
+    if (first.startsWith('@') && first.length > 1) {
+      return { host, pathKey: `youtube.com/${firstLow}`, pathLabel: `youtube.com/${firstLow}` };
+    }
+    if ((firstLow === 'channel' || firstLow === 'c' || firstLow === 'user') && segs[1]) {
+      const id = segs[1].toLowerCase();
+      return { host, pathKey: `youtube.com/${firstLow}/${id}`, pathLabel: `youtube.com/${firstLow}/${id}` };
+    }
+    if (firstLow === 'watch') {
+      const v = (u.searchParams.get('v') || '').trim();
+      if (v) return { host, pathKey: `youtube.com/watch?v=${v}`, pathLabel: `youtube.com/watch?v=${v.slice(0, 11)}` };
+      return { host, pathKey: '', pathLabel: '' };
+    }
+    if ((firstLow === 'live' || firstLow === 'shorts') && segs[1]) {
+      const id = segs[1];
+      return { host, pathKey: `youtube.com/${firstLow}/${id}`, pathLabel: `youtube.com/${firstLow}/${id.slice(0, 11)}` };
+    }
+    return { host, pathKey: '', pathLabel: '' };
+  }
+
+  if (host === 'x.com' || host === 'twitter.com') {
+    const first = (segs[0] || '').toLowerCase();
+    if (!first || X_NON_USER.has(first)) return { host, pathKey: '', pathLabel: '' };
+    return { host, pathKey: `${host}/${first}`, pathLabel: `${host}/${first}` };
+  }
+
+  if (segs.length === 0) return { host, pathKey: '', pathLabel: '' };
+  const cleanPath = segs.slice(0, 2).map((s) => s.toLowerCase()).join('/');
+  const pathKey = `${host}/${cleanPath}`;
+  return { host, pathKey, pathLabel: pathKey };
+}
+
+export function normalizeCustomPresets(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || '').trim().slice(0, 24);
+    const id = String(item.id || '').trim() || name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    if (!name || !id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, name, settings: normalizeSettings(item.settings) });
+    if (out.length >= MAX_CUSTOM_PRESETS) break;
+  }
+  return out;
+}
+
+export function normalizeSiteProfiles(map) {
+  if (!map || typeof map !== 'object') return {};
+  const out = {};
+  for (const [rawHost, rawSettings] of Object.entries(map)) {
+    const host = normalizeHostname(rawHost);
+    if (!host) continue;
+    out[host] = normalizeSettings(rawSettings);
+  }
+  return out;
+}
+
+export function normalizePathProfiles(map) {
+  if (!map || typeof map !== 'object') return {};
+  const out = {};
+  for (const [rawKey, rawSettings] of Object.entries(map)) {
+    const { pathKey } = parseUrlScopes(rawKey);
+    if (!pathKey) continue;
+    out[pathKey] = normalizeSettings(rawSettings);
+  }
+  return out;
 }
 
 /** Which preset chip matches these values, or 'custom'. */

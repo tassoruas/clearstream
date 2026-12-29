@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>ClearStream de-esser harness</title></head>
+<body>
+<script type="module">
+const SR = 48000;
+const DURATION = 3.6;
+const N = Math.round(SR * DURATION);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Build a deterministic stereo signal with voiced vowel segments (220 Hz + harmonics)
+// and sharp sibilance bursts (6.8 kHz band-limited noise/tones) so we can verify
+// split-band attenuation of sibilance while keeping vowels untouched.
+const vowelSegments = [[0.35, 1.0], [2.15, 2.8]];
+const sibSegments = [[1.25, 1.85], [2.95, 3.35]];
+
+const left = new Float32Array(N);
+const right = new Float32Array(N);
+
+function env(t, a, b) {
+  const fade = 0.025;
+  if (t < a || t > b) return 0;
+  if (t < a + fade) return (t - a) / fade;
+  if (t > b - fade) return (b - t) / fade;
+  return 1;
+}
+
+for (let i = 0; i < N; i++) {
+  const t = i / SR;
+  let v = 0;
+  for (const [a, b] of vowelSegments) {
+    const e = env(t, a, b);
+    if (e > 0) {
+      v += e * 0.28 * (
+        0.65 * Math.sin(2 * Math.PI * 220 * t) +
+        0.45 * Math.sin(2 * Math.PI * 440 * t) +
+        0.30 * Math.sin(2 * Math.PI * 880 * t)
+      );
+    }
+  }
+  let s = 0;
+  for (const [a, b] of sibSegments) {
+    const e = env(t, a, b);
+    if (e > 0) {
+      s += e * 0.24 * (
+        0.6 * Math.sin(2 * Math.PI * 6600 * t) +
+        0.6 * Math.sin(2 * Math.PI * 7100 * t)
+      );
+    }
+  }
+  left[i] = v + s;
+  right[i] = v + s;
+}
+
+function toBase64(bytes) {
+  const chunk = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  return btoa(binary);
+}
+
+window.deEsserFixture = {
+  sampleRate: SR,
+  durationSec: DURATION,
+  vowelSegments,
+  sibSegments,
+  inputF32Base64: toBase64(new Uint8Array(left.buffer)),
+};
+
+window.runDeEsserTake = async function runDeEsserTake({ amount = 0, seconds = 3.8 } = {}) {
+  const ctx = new AudioContext({ sampleRate: SR, latencyHint: 'interactive' });
+  await ctx.resume();
+  await ctx.audioWorklet.addModule('../de-esser-worklet.js');
+
+  const node = new AudioWorkletNode(ctx, 'de-esser-processor', {
+    numberOfInputs: 1,
+    numberOfOutputs: 1,
+    channelCount: 2,
+    channelCountMode: 'explicit',
+    channelInterpretation: 'speakers',
+    outputChannelCount: [2],
+    processorOptions: { amount },
+  });
+
+  const telemetry = [];
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('De-esser not ready')), 5000);
+    node.port.onmessage = (event) => {
+      if (event.data?.type === 'PROCESSOR_READY') {
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+  });
+  node.port.onmessage = (event) => {
+    if (event.data?.type === 'TELEMETRY') telemetry.push(event.data.reductionDb);
+  };
+
+  const buf = ctx.createBuffer(2, N, SR);
+  buf.copyToChannel(left, 0);
+  buf.copyToChannel(right, 1);
+
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const dest = ctx.createMediaStreamDestination();
+  src.connect(node).connect(dest);
+
+  const rec = new MediaRecorder(dest.stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 128000 });
+  const chunks = [];
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.start(250);
+  await sleep(100);
+  src.start(ctx.currentTime + 0.03);
+  await sleep(seconds * 1000);
+  const stopped = new Promise((resolve) => { rec.onstop = resolve; });
+  rec.stop();
+  await stopped;
+  src.stop();
+  node.disconnect();
+  const sampleRate = ctx.sampleRate;
+  await ctx.close();
+
+  const blob = new Blob(chunks, { type: 'audio/webm' });
+  const arr = await blob.arrayBuffer();
+  return {
+    base64: toBase64(new Uint8Array(arr)),
+    bytes: blob.size,
+    sampleRate,
+    maxTelemetryDb: telemetry.length ? Math.max(...telemetry) : 0,
+    telemetryCount: telemetry.length,
+  };
+};
+
+window.deEsserReady = true;
+</script>
+</body>
+</html>

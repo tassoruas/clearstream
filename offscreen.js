@@ -48,8 +48,25 @@ async function handle(msg) {
     }
     case 'settings': {
       const settings = normalizeSettings(msg.settings);
-      for (const session of sessions.values()) session.engine.update(settings);
+      const targets = Array.isArray(msg.tabIds) ? new Set(msg.tabIds) : null;
+      for (const session of sessions.values()) {
+        if (!targets || targets.has(session.tabId)) session.engine.update(settings);
+      }
       return { ok: true, settings };
+    }
+    case 'bypass': {
+      const session = sessions.get(msg.tabId);
+      if (!session) throw new Error('No active session for that tab');
+      const bypassed = session.engine.setBypass(!!msg.bypassed);
+      return { ok: true, bypassed };
+    }
+    case 'auto-tune': {
+      const session = sessions.get(msg.tabId);
+      if (!session) throw new Error('Start filtering on this tab before running Auto-tune.');
+      return session.engine.autoTune({
+        durationMs: msg.durationMs,
+        adaptive: msg.adaptive === true,
+      });
     }
     case 'poll': {
       const list = [];
@@ -57,6 +74,7 @@ async function handle(msg) {
         list.push({
           tabId: session.tabId,
           startedAt: session.startedAt,
+          bypassed: !!session.engine.bypassed,
           levels: safeLevels(session),
         });
       }
@@ -93,7 +111,7 @@ function safeLevels(session) {
   try {
     return session.engine.levels();
   } catch {
-    return { inDb: -120, outDb: -120 };
+    return { inDb: -120, outDb: -120, clickDuckDb: 0, gateCutDb: 0, deEssCutDb: 0, agcGainDb: 0, bypassed: false, perf: { avgMs: 0, budgetMs: 10, loadPct: 0, underruns: 0, overloaded: false } };
   }
 }
 
